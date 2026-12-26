@@ -263,6 +263,11 @@ async fn seed_synthetic_firm(world: &mut MailPlanWorld) {
             format!("casey-{tag}@client.test"),
         ),
         (
+            "notation-letter",
+            "Synthetic notation client",
+            format!("notation-{tag}@client.test"),
+        ),
+        (
             "do-not-email",
             "Synthetic held client",
             format!("dana-{tag}@client.test"),
@@ -291,6 +296,13 @@ async fn seed_synthetic_firm(world: &mut MailPlanWorld) {
             Some("no-letter"),
             visibility::INTERNAL,
         ),
+        (
+            "notation-letter",
+            "open",
+            false,
+            Some("notation-letter"),
+            visibility::INTERNAL,
+        ),
         ("multi-a", "open", false, Some("multi"), visibility::CLIENT),
         ("multi-b", "open", false, Some("multi"), visibility::CLIENT),
         (
@@ -311,6 +323,7 @@ async fn seed_synthetic_firm(world: &mut MailPlanWorld) {
 
     let actor = DriActor::System;
     let mut do_not_email_project = None;
+    let mut notation_project = None;
     for (suffix, initial_status, close_pitch, client_key, letter_visibility) in specs {
         let code = world.code(suffix);
         world.expected_codes.push(code.clone());
@@ -415,6 +428,10 @@ async fn seed_synthetic_firm(world: &mut MailPlanWorld) {
             .expect("close pitch");
         }
 
+        if suffix == "notation-letter" {
+            store::test_support::seed_signed_onboarding(&db, project.id, clients[suffix]).await;
+            notation_project = Some(project.id);
+        }
         if suffix == "do-not-email" {
             do_not_email_project = Some(project.id);
         }
@@ -462,7 +479,22 @@ async fn seed_synthetic_firm(world: &mut MailPlanWorld) {
     world.lawyer_csrf = lawyer_csrf;
     world.client_cookie = client_cookie;
     world.client_csrf = client_csrf;
+    let notations = store::notations::current_by_projects(
+        &db,
+        &[notation_project.expect("notation-letter project")],
+    )
+    .await
+    .expect("signed Notation");
     let mut state = portal::test_support::app_state(db).await;
+    state
+        .storage
+        .put(
+            &store::notations::signed_document_storage_key(notations[0].id),
+            b"%PDF-1.4 synthetic",
+            "application/pdf",
+        )
+        .await
+        .expect("signed copy");
     state.policy = portal::policy::PolicyClient::embedded().expect("embedded policy compiles");
     world.app = Some(server::neon_router(
         state,
@@ -560,6 +592,9 @@ async fn check_ready_row(world: &mut MailPlanWorld) {
         row.portal_link.as_deref(),
         Some(format!("https://www.neonlaw.com/portal/projects/{code}").as_str())
     );
+    let notation_row = row_by_code(plan, &world.code("notation-letter"));
+    assert_eq!(notation_row.readiness, ClientEmailReadiness::Ready);
+    assert!(notation_row.facts.signed_letter_visible);
     assert!(row.facts.signed_letter_visible);
     assert_eq!(
         row.facts.signed_letter_name.as_deref(),

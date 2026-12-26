@@ -40,11 +40,25 @@ pub(super) async fn plan(
     let authority = headers
         .get(header::HOST)
         .and_then(|value| value.to_str().ok());
-    let inputs = load_project_inputs(&pg, &projects, |brand, code| {
+    let mut inputs = load_project_inputs(&pg, &projects, |brand, code| {
         resolve_brand(brand, code, authority)
     })
     .await
     .map_err(|error| ApiError::Db(error.to_string()))?;
+    // A letter signed through a Notation shows on the client page without a filed document.
+    for project in &mut inputs {
+        if let (false, Some(client)) = (project.signed_letter_visible, &project.recipient) {
+            project.signed_letter_visible =
+                webapp::portal_project_detail::client_signed_engagement_visible(
+                    &state.application_store,
+                    state.storage.as_ref(),
+                    project.project_id,
+                    client.person_id,
+                )
+                .await
+                .map_err(ApiError::Db)?;
+        }
+    }
     let plan = evaluate_plan(
         &input.template,
         &inputs,
