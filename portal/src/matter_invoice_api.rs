@@ -630,7 +630,8 @@ async fn draft(
     })
 }
 
-/// The Stripe client for an invoice already frozen to its destination.
+/// The Stripe client for an invoice already frozen to its destination. The account comes from the invoice, not the
+/// matter's current state, so an issued invoice stays readable, payable, and voidable after its matter moves.
 pub(crate) async fn client_for<'a>(
     store: &store::application_store::ApplicationStore,
     kms: &dyn cloud::RuntimeKms,
@@ -647,16 +648,14 @@ pub(crate) async fn client_for<'a>(
     let route = if invoice.destination.as_deref() == Some("operating") {
         None
     } else {
-        let route = store::firm_secrets::stripe_trust_route(store, &project)
-            .await
-            .map_err(|_| InvoiceGenerationError::StripeUnavailable)?;
-        if invoice.destination.as_deref() == Some("trust") {
-            Some(route.ok_or(InvoiceError::DestinationChanged)?)
-        } else {
-            route.filter(|route| {
-                Some(route.account.as_str()) == invoice.stripe_account_id.as_deref()
-            })
+        let route = store::firm_secrets::firm_trust_routes(firm)
+            .map_err(|_| InvoiceGenerationError::StripeUnavailable)?
+            .into_iter()
+            .find(|route| Some(route.account.as_str()) == invoice.stripe_account_id.as_deref());
+        if route.is_none() && invoice.destination.as_deref() == Some("trust") {
+            return Err(InvoiceError::DestinationChanged);
         }
+        route
     };
     let kind = route.as_ref().map_or(
         store::firm_secrets::IntegrationSecretKind::StripeOperatingAppKey,
@@ -671,6 +670,25 @@ pub(crate) async fn client_for<'a>(
         return Err(InvoiceError::DestinationChanged);
     }
     Ok(stripe)
+}
+
+/// An invoice goes to the client only while it collects into the matter's current IOLTA.
+async fn require_current_trust_account(
+    store: &store::application_store::ApplicationStore,
+    invoice: &MatterInvoice,
+) -> Result<(), InvoiceError> {
+    if invoice.destination.as_deref() == Some("trust") {
+        let project = store::projects::find_by_id(store, invoice.project_id)
+            .await?
+            .ok_or(InvoiceGenerationError::NoMatter)?;
+        let route = store::firm_secrets::stripe_trust_route(store, &project)
+            .await
+            .map_err(|_| InvoiceGenerationError::StripeUnavailable)?;
+        (route.map(|route| route.account) == invoice.stripe_account_id)
+            .then_some(())
+            .ok_or(InvoiceError::DestinationChanged)?;
+    }
+    Ok(())
 }
 
 async fn stripe_invoice(project: Uuid, id: Uuid) -> Result<(MatterInvoice, String), InvoiceError> {
@@ -778,6 +796,7 @@ async fn dispatch_to_stripe(
             )));
         }
     }
+    require_current_trust_account(store, &invoice).await?;
     let sent =
         match current.status.as_str() {
             "draft" => {
@@ -3562,6 +3581,140 @@ mod tests {
             assert_eq!(stripe_posts(&server).await, 0);
         })
         .await;
+    }
+
+    /// A matter that moves to another state leaves its issued invoice payable: the invoice keeps the trust account it
+    /// was drafted on. An unsent draft stops, because new money belongs in the matter's current IOLTA.
+    #[tokio::test]
+    async fn an_invoice_keeps_its_trust_account_after_its_matter_changes_state() {
+        let _guard = STRIPE_ENV.lock().await;
+        store::test_support::with_postgres(async {
+            let server = wiremock::MockServer::start().await;
+            let _base = stripe_base(&server.uri());
+            let (state, Extension(kms), project, firm, lawyer) = stripe_matter().await;
+            let store = &state.application_store;
+            store_california_key(store, firm, kms.as_ref()).await;
+            // The matter names no state, so it now collects into Nevada.
+            let routes = serde_json::json!([
+                {"firm": firm, "state": "NV", "account": "acct_nevada", "dedicated": true},
+                {"firm": firm, "state": "CA", "account": "acct_california", "dedicated": true},
+            ])
+            .to_string();
+            let _routes =
+                crate::test_support::ScopedEnv::set(&[("NAVIGATOR_STRIPE_TRUST_ROUTES", &routes)]);
+            let mut paid = stripe_invoice_body("in_issued", "paid", 2_500);
+            paid["amount_paid"] = 2_500.into();
+            for (path, body) in [
+                ("/v1/account", serde_json::json!({"id": "acct_california"})),
+                ("/v1/invoices/in_issued", paid),
+                (
+                    "/v1/invoices/in_unsent",
+                    stripe_invoice_body("in_unsent", "draft", 2_500),
+                ),
+                (
+                    "/v1/invoice_payments",
+                    serde_json::json!({"has_more": false, "data": [{
+                        "id": "inpay_ach", "amount_paid": 2_500, "invoice": "in_issued",
+                        "payment": {"payment_intent": "pi_ach"}, "livemode": false,
+                        "currency": "usd", "status": "paid",
+                        "status_transitions": {"paid_at": 1_700_000_000}
+                    }]}),
+                ),
+                (
+                    "/v1/charges",
+                    serde_json::json!({"data": [], "has_more": false}),
+                ),
+            ] {
+                mount(&server, "GET", path, 200, body).await;
+            }
+
+            let issued = california_draft(project, lawyer, "in_issued").await;
+            matter_invoices::confirm_stripe_send(project, issued, true)
+                .await
+                .unwrap();
+            let sent = matter_invoices::find(project, issued)
+                .await
+                .unwrap()
+                .unwrap();
+            crate::stripe_invoice_webhook::refresh(store, kms.as_ref(), &sent)
+                .await
+                .unwrap();
+            let settled = matter_invoices::find(project, issued)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(settled.status, Status::Paid);
+            assert_eq!(
+                matter_invoices::payments(issued).await.unwrap()[0].amount_cents,
+                2_500
+            );
+
+            let unsent = california_draft(project, lawyer, "in_unsent").await;
+            assert!(matches!(
+                send_invoice(store, kms.as_ref(), project, unsent).await,
+                Err(InvoiceError::DestinationChanged)
+            ));
+            assert_eq!(stripe_posts(&server).await, 0);
+        })
+        .await;
+    }
+
+    async fn store_california_key(
+        store: &store::application_store::ApplicationStore,
+        firm: Uuid,
+        kms: &dyn cloud::RuntimeKms,
+    ) {
+        let admin = store::firms::memberships_for_firm(store, firm)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|row| row.is_dri && row.membership == store::firms::FirmMembership::Admin)
+            .unwrap();
+        store::firm_secrets::put(
+            store,
+            store::firm_secrets::SecretPutRequest {
+                actor_role: store::persons::Role::Admin,
+                actor_person_id: Some(admin.person_id),
+                firm_id: firm,
+                provider: store::firm_secrets::IntegrationProvider::Stripe,
+                kind: store::firm_secrets::IntegrationSecretKind::stripe(
+                    model::stripe_keys::Account::California,
+                    model::stripe_keys::KeyKind::Secret,
+                ),
+                value: &["sk_test_", "californiatrust"].concat(),
+            },
+            kms,
+        )
+        .await
+        .unwrap();
+    }
+
+    /// A draft collecting into the California IOLTA, attached to the Stripe invoice `external_id`.
+    async fn california_draft(project: Uuid, lawyer: Uuid, external_id: &str) -> Uuid {
+        let today = Utc::now().date_naive();
+        let pending = matter_invoices::insert_pending(&matter_invoices::DraftPlan {
+            project_id: project,
+            request_id: Uuid::now_v7(),
+            reference: format!("Draft {external_id}"),
+            amount_cents: 2_500,
+            currency: "USD".into(),
+            issued_on: today,
+            due_on: today,
+            memo: None,
+            composition: serde_json::json!({}),
+            destination: "trust",
+            trust_state: Some("CA".into()),
+            stripe_account_id: "acct_california".into(),
+            destination_approval_id: None,
+            billed_person_id: lawyer,
+            created_by: lawyer,
+        })
+        .await
+        .unwrap();
+        matter_invoices::attach_stripe(project, pending.id, external_id)
+            .await
+            .unwrap()
+            .id
     }
 
     /// One request ID names one draft: repeating it with other lines, or after
