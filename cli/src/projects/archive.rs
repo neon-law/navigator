@@ -324,7 +324,7 @@ pub(crate) async fn confirm_close_work(
         choice,
         io::stdin().is_terminal(),
         io::BufReader::new(io::stdin()),
-        io::stderr(),
+        &mut io::stderr(),
     )
     .await
 }
@@ -335,7 +335,7 @@ async fn confirm_close_work_prompt(
     choice: Option<DeadlineClose>,
     interactive: bool,
     mut input: impl BufRead,
-    mut output: impl Write,
+    output: &mut (dyn Write + Send),
 ) -> Result<Option<DeadlineClose>> {
     if choice.is_some() || !interactive {
         return Ok(choice);
@@ -787,7 +787,7 @@ mod tests {
                 .and(path(format!("/app/api/projects/{project}/{resource}")))
                 .and(header("Authorization", "Bearer test-token"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(response))
-                .expect(4)
+                .expect(5)
                 .mount(&site)
                 .await;
         }
@@ -845,6 +845,17 @@ mod tests {
                 assert!(confirmed.unwrap_err().to_string().contains("not confirmed"));
             }
         }
+        let mut blocked = io::Cursor::new(&mut [][..]);
+        let refused = confirm_close_work_prompt(
+            Some(&host),
+            "matter",
+            None,
+            true,
+            "".as_bytes(),
+            &mut blocked,
+        )
+        .await;
+        assert!(refused.unwrap_err().downcast_ref::<io::Error>().is_some());
         assert!(site
             .received_requests()
             .await

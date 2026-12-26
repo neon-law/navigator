@@ -997,27 +997,6 @@ async fn calendar_item_form(
 async fn calendar_drawers_keep_deadline_and_task_changes_scoped_to_the_matter() {
     store::test_support::with_postgres(async {
         let fx = build_fixture().await;
-        let day = chrono::Utc::now().date_naive();
-        let booked = (day + chrono::Days::new(7)).to_string();
-        let moved = (day + chrono::Days::new(8)).to_string();
-        let calendar = format!("https://www.neonlaw.com/app/calendar?date={booked}");
-        let inactive = calendar_item_form(
-            &fx,
-            &fx.lawyer,
-            "/app/items/new",
-            &calendar,
-            &[
-                ("kind", "task"),
-                ("matter", &fx.project_code),
-                ("title", "Review sample record"),
-                ("date", &booked),
-            ],
-        )
-        .await;
-        assert_eq!(inactive.status(), StatusCode::BAD_REQUEST);
-        assert!(response_text(inactive)
-            .await
-            .contains("Choose an active matter."));
         store::test_support::seed_signed_onboarding(
             &fx.application_store,
             fx.project_id,
@@ -1028,6 +1007,10 @@ async fn calendar_drawers_keep_deadline_and_task_changes_scoped_to_the_matter() 
                 .unwrap(),
         )
         .await;
+        let day = chrono::Utc::now().date_naive();
+        let booked = (day + chrono::Days::new(7)).to_string();
+        let moved = (day + chrono::Days::new(8)).to_string();
+        let calendar = format!("https://www.neonlaw.com/app/calendar?date={booked}");
         let new = format!(
             "/app/items/new?date={booked}&matter={}&time=09:00",
             fx.project_code

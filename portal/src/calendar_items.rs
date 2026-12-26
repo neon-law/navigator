@@ -677,7 +677,6 @@ mod tests {
                 "new-item-lawyer@example.test",
             )
             .await;
-            store::test_support::seed_signed_onboarding(&db, project.id, session.person_id.unwrap()).await;
             let state = crate::expense_forms::tests::api_state(db.clone()).await;
             let post = |body: String| {
                 Box::pin(create(
@@ -688,6 +687,9 @@ mod tests {
                 ))
             };
             let code = &project.code;
+            let inactive = post(format!("kind=task&matter={code}&title=Synthetic&date=2031-03-04")).await;
+            assert!(matches!(inactive, Err(ApiError::DeadlineInvalid(message)) if message == "Choose an active matter."));
+            store::test_support::seed_signed_onboarding(&db, project.id, session.person_id.unwrap()).await;
             let long = "a".repeat(301);
             for body in [
                 format!("kind=task&matter={code}&title=+&date=2031-03-04"),
