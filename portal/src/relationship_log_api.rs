@@ -1,5 +1,5 @@
-//! Authenticated Relationship Log, Relationship Edge, and Person–Entity Role
-//! writes plus observations attached to graph reads.
+//! Authenticated Relationship Log and Relationship Edge writes plus observations
+//! attached to graph reads.
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::{bad_request, graph_store, participates_as_firm, ApiError, ApiState, LawyerSession};
 
-use model::relationship_kinds::{EntityRole as CanonicalEntityRole, RelationshipKind};
+use model::relationship_kinds::RelationshipKind;
 use store::relationship_logs::scoped as graph_logs;
 use store::relationships::{Endpoint, NewRelationship, RelationshipAttribution, SOURCE_MANUAL};
 
@@ -66,18 +66,6 @@ struct RelationshipEdgeReceipt {
     id: Uuid,
     #[serde(flatten)]
     edge: store::relationships::Relationship,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct RecordEntityRole {
-    person_id: Uuid,
-    entity_id: Uuid,
-    role: String,
-    #[serde(default)]
-    project_id: Option<Uuid>,
-    #[serde(default)]
-    firm_id: Option<Uuid>,
 }
 
 fn interactive_lawyer_actor(lawyer: &LawyerSession) -> Result<Uuid, ApiError> {
@@ -281,55 +269,6 @@ pub(super) async fn record_relationship_edge(
         }),
     )
         .into_response())
-}
-
-pub(super) async fn record_entity_role(
-    State(state): State<ApiState>,
-    lawyer: LawyerSession,
-    Json(input): Json<RecordEntityRole>,
-) -> Result<Response, ApiError> {
-    let actor_id = interactive_lawyer_actor(&lawyer)?;
-    let Ok(role) = input.role.parse::<CanonicalEntityRole>() else {
-        return Ok(bad_request(
-            "invalid_entity_role",
-            "Supply a canonical Person-Entity Role.",
-        ));
-    };
-    let firm_id =
-        match resolve_write_scope(&state, &lawyer, actor_id, input.firm_id, input.project_id)
-            .await?
-        {
-            ScopeResolution::Resolved { firm_id, .. } => firm_id,
-            ScopeResolution::Rejected(response) => return Ok(response),
-        };
-    ensure_endpoint_exists(&state.application_store, Endpoint::Person, input.person_id).await?;
-    ensure_endpoint_exists(&state.application_store, Endpoint::Entity, input.entity_id).await?;
-    if let Err(response) = graph_store().await {
-        return Ok(response);
-    }
-    let tie = match store::entity_roles::grant_for_firm(
-        &state.application_store,
-        input.person_id,
-        input.entity_id,
-        role.as_str(),
-        firm_id,
-    )
-    .await
-    {
-        Ok(tie) => tie,
-        Err(store::entity_roles::EntityRoleError::AttributionConflict) => {
-            return Ok((
-                StatusCode::CONFLICT,
-                Json(serde_json::json!({
-                    "error": "entity_role_conflict",
-                    "message": "this Person-Entity Role could not be recorded for this Firm and needs review."
-                })),
-            )
-                .into_response());
-        }
-        Err(error) => return Err(ApiError::Db(error.to_string())),
-    };
-    Ok((StatusCode::CREATED, Json(tie)).into_response())
 }
 
 pub(super) async fn record_relationship_observation(

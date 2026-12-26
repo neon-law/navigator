@@ -608,13 +608,8 @@ async fn seed_graph_write_fixture(
     }
 }
 
-async fn assert_valid_edge_and_role_writes(
-    app: &axum::Router,
-    db: &store::application_store::ApplicationStore,
-    f: &GraphWriteFixture,
-) {
+async fn assert_valid_edge_writes(app: &axum::Router, f: &GraphWriteFixture) {
     let edges_url = "/app/api/graph/relationships";
-    let roles_url = "/app/api/graph/entity-roles";
     let employs_req = Uuid::now_v7();
     let employs_body = serde_json::json!({
         "request_id": employs_req, "from": "entity", "from_id": f.employer, "to": "person",
@@ -668,54 +663,6 @@ async fn assert_valid_edge_and_role_writes(
             StatusCode::CREATED
         );
     }
-
-    let role_body = serde_json::json!({
-        "person_id": f.manager, "entity_id": f.creditor, "role": "officer", "project_id": f.project
-    });
-    for _ in 0..2 {
-        let (status, body) = post(app, roles_url, &f.token, &role_body).await;
-        assert_eq!(status, StatusCode::CREATED, "{body:?}");
-        assert_eq!(body["person_id"], serde_json::json!(f.manager));
-        assert_eq!(body["entity_id"], serde_json::json!(f.creditor));
-        assert_eq!(body["role"], "officer");
-    }
-
-    // An unattributed (NULL firm_id) role is left unchanged and returns the same 409 as another Firm's role.
-    store::entity_roles::grant(db, f.analyst, f.creditor, "member")
-        .await
-        .unwrap();
-    let (status, unattributed_conflict) = post(
-        app,
-        roles_url,
-        &f.token,
-        &serde_json::json!({"person_id": f.analyst, "entity_id": f.creditor, "role": "member", "firm_id": f.firm}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{unattributed_conflict:?}");
-    assert_eq!(unattributed_conflict["error"], "entity_role_conflict");
-    assert_eq!(
-        store::entity_roles::for_firms(&[f.firm])
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
-
-    // A role held by another Firm returns the identical 409 without revealing the other Firm or overwriting it.
-    let (status, body) = post(
-        app,
-        roles_url,
-        &f.unrelated,
-        &serde_json::json!({"person_id": f.manager, "entity_id": f.creditor, "role": "officer", "firm_id": f.other_firm}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body:?}");
-    assert_eq!(body, unattributed_conflict);
-    assert!(!body.to_string().contains(&f.firm.to_string()));
-    assert!(store::entity_roles::for_firms(&[f.other_firm])
-        .await
-        .unwrap()
-        .is_empty());
 }
 
 async fn assert_validation_and_missing_id_rejection(
@@ -724,7 +671,6 @@ async fn assert_validation_and_missing_id_rejection(
     f: &GraphWriteFixture,
 ) {
     let edges_url = "/app/api/graph/relationships";
-    let roles_url = "/app/api/graph/entity-roles";
     for bad_kind in ["officer", "manages", "unknown"] {
         let (status, body) = post(
             app,
@@ -756,18 +702,6 @@ async fn assert_validation_and_missing_id_rejection(
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body:?}");
     assert_eq!(body["error"], "invalid_relationship_detail");
 
-    for bad_role in ["employs", "manages", "unknown"] {
-        let (status, body) = post(
-            app,
-            roles_url,
-            &f.token,
-            &serde_json::json!({"person_id": f.manager, "entity_id": f.creditor, "role": bad_role}),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_role}: {body:?}");
-        assert_eq!(body["error"], "invalid_entity_role");
-    }
-
     let entities_before = store::entities::all(db).await.unwrap().len();
     let missing = Uuid::now_v7();
     assert_eq!(
@@ -776,17 +710,6 @@ async fn assert_validation_and_missing_id_rejection(
             edges_url,
             &f.token,
             &serde_json::json!({"request_id": Uuid::now_v7(), "from": "entity", "from_id": missing, "to": "person", "to_id": f.analyst, "kind": "employs"}),
-        )
-        .await
-        .0,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        post(
-            app,
-            roles_url,
-            &f.token,
-            &serde_json::json!({"person_id": missing, "entity_id": f.creditor, "role": "officer"}),
         )
         .await
         .0,
@@ -808,30 +731,29 @@ async fn assert_scope_and_auth_boundaries(
     f: &GraphWriteFixture,
 ) {
     let edges_url = "/app/api/graph/relationships";
-    let roles_url = "/app/api/graph/entity-roles";
-    let role_body = serde_json::json!({
-        "person_id": f.manager, "entity_id": f.creditor, "role": "officer", "project_id": f.project
+    let edge_body = serde_json::json!({
+        "request_id": Uuid::now_v7(), "from": "person", "from_id": f.manager, "to": "entity", "to_id": f.creditor, "kind": "of_counsel_to", "project_id": f.project
     });
     assert_eq!(
-        post(app, roles_url, "", &role_body).await.0,
+        post(app, edges_url, "", &edge_body).await.0,
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
-        post(app, roles_url, &bearer(f.client, Role::Client), &role_body)
+        post(app, edges_url, &bearer(f.client, Role::Client), &edge_body)
             .await
             .0,
         StatusCode::FORBIDDEN
     );
     assert_eq!(
-        post(app, roles_url, &f.unrelated, &role_body).await.0,
+        post(app, edges_url, &f.unrelated, &edge_body).await.0,
         StatusCode::NOT_FOUND
     );
     assert_eq!(
         post(
             app,
-            roles_url,
+            edges_url,
             &f.token,
-            &serde_json::json!({"person_id": f.manager, "entity_id": f.creditor, "role": "officer", "firm_id": f.other_firm}),
+            &serde_json::json!({"request_id": Uuid::now_v7(), "from": "person", "from_id": f.manager, "to": "entity", "to_id": f.creditor, "kind": "of_counsel_to", "firm_id": f.other_firm}),
         )
         .await
         .0,
@@ -839,9 +761,9 @@ async fn assert_scope_and_auth_boundaries(
     );
     let (status, body) = post(
         app,
-        roles_url,
+        edges_url,
         &f.token,
-        &serde_json::json!({"person_id": f.manager, "entity_id": f.creditor, "role": "officer", "project_id": f.project, "firm_id": f.other_firm}),
+        &serde_json::json!({"request_id": Uuid::now_v7(), "from": "person", "from_id": f.manager, "to": "entity", "to_id": f.creditor, "kind": "of_counsel_to", "project_id": f.project, "firm_id": f.other_firm}),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body:?}");
@@ -849,9 +771,9 @@ async fn assert_scope_and_auth_boundaries(
     assert_eq!(
         post(
             app,
-            roles_url,
+            edges_url,
             &bearer(f.homeless, Role::Lawyer),
-            &serde_json::json!({"person_id": f.manager, "entity_id": f.creditor, "role": "officer"}),
+            &serde_json::json!({"request_id": Uuid::now_v7(), "from": "person", "from_id": f.manager, "to": "entity", "to_id": f.creditor, "kind": "of_counsel_to"}),
         )
         .await
         .0,
@@ -880,13 +802,12 @@ async fn assert_scope_and_auth_boundaries(
 }
 
 #[tokio::test]
-async fn explicit_relationship_edge_and_entity_role_writes_land_attributed_and_enforce_boundaries()
-{
+async fn explicit_relationship_edge_writes_land_attributed_and_enforce_boundaries() {
     store::test_support::with_required_postgres(async {
         let db = store::application_store::ApplicationStore::uninitialized();
         let fixture = seed_graph_write_fixture(&db).await;
         let app = graph_app(db.clone()).await;
-        assert_valid_edge_and_role_writes(&app, &db, &fixture).await;
+        assert_valid_edge_writes(&app, &fixture).await;
         assert_validation_and_missing_id_rejection(&app, &db, &fixture).await;
         assert_scope_and_auth_boundaries(&app, &db, &fixture).await;
     })

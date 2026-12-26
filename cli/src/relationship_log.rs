@@ -2,7 +2,7 @@ use std::{path::Path, process::ExitCode, time::Duration};
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
-use model::relationship_kinds::{EntityRole, RelationshipKind};
+use model::relationship_kinds::RelationshipKind;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -15,8 +15,6 @@ pub(super) enum Command {
     Add(Add),
     /// Record a Relationship Edge between two existing records addressed by ID.
     Edge(Edge),
-    /// Record a Person-Entity Role between an existing Person and Entity addressed by ID.
-    Role(RoleArgs),
 }
 
 #[derive(Args)]
@@ -84,27 +82,6 @@ pub(super) struct Edge {
     host: super::HostOpt,
 }
 
-#[derive(Args)]
-pub(super) struct RoleArgs {
-    /// ID of an existing Person.
-    #[arg(long)]
-    person: Uuid,
-    /// ID of an existing Entity.
-    #[arg(long)]
-    entity: Uuid,
-    /// Canonical Person-Entity Role, such as `officer` or `manager`.
-    #[arg(long)]
-    role: String,
-    /// Project code. Defaults to the current checkout's Project when `--firm` is omitted.
-    #[arg(long)]
-    project: Option<String>,
-    /// Firm ID for a Firm-scoped write.
-    #[arg(long)]
-    firm: Option<Uuid>,
-    #[command(flatten)]
-    host: super::HostOpt,
-}
-
 #[derive(Serialize)]
 struct ObservationInput<'a> {
     request_id: Uuid,
@@ -135,17 +112,6 @@ struct EdgeInput<'a> {
     detail: Option<&'a str>,
 }
 
-#[derive(Serialize)]
-struct RoleInput {
-    person_id: Uuid,
-    entity_id: Uuid,
-    role: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    project_id: Option<Uuid>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    firm_id: Option<Uuid>,
-}
-
 #[derive(Deserialize)]
 struct Receipt {
     id: Uuid,
@@ -155,13 +121,6 @@ struct Receipt {
 struct EdgeReceipt {
     id: Uuid,
     kind: String,
-}
-
-#[derive(Deserialize)]
-struct RoleReceipt {
-    person_id: Uuid,
-    entity_id: Uuid,
-    role: String,
 }
 
 pub(super) async fn run(command: Command) -> ExitCode {
@@ -186,19 +145,6 @@ pub(super) async fn run(command: Command) -> ExitCode {
             }
             Err(error) => {
                 eprintln!("navigator relationship edge: {error:#}");
-                ExitCode::FAILURE
-            }
-        },
-        Command::Role(args) => match record_role(args).await {
-            Ok(receipt) => {
-                println!(
-                    "Recorded Person-Entity Role {} (person {}, entity {})",
-                    receipt.role, receipt.person_id, receipt.entity_id
-                );
-                ExitCode::SUCCESS
-            }
-            Err(error) => {
-                eprintln!("navigator relationship role: {error:#}");
                 ExitCode::FAILURE
             }
         },
@@ -287,45 +233,6 @@ async fn send_edge(base: &str, token: &str, request: &EdgeInput<'_>) -> Result<E
         .json()
         .await
         .context("read the Relationship Edge receipt")
-}
-
-async fn record_role(args: RoleArgs) -> Result<RoleReceipt> {
-    let role: EntityRole = args.role.parse().map_err(|_| {
-        anyhow::anyhow!(
-            "unknown Person-Entity Role {:?}; expected one of: {}",
-            args.role,
-            EntityRole::ALL.join(", ")
-        )
-    })?;
-    let (base, token, project_id) =
-        resolve_optional_scope(args.host.host, args.project, args.firm).await?;
-    let request = RoleInput {
-        person_id: args.person,
-        entity_id: args.entity,
-        role: role.as_str(),
-        project_id,
-        firm_id: args.firm,
-    };
-    send_role(&base, &token, &request).await
-}
-
-async fn send_role(base: &str, token: &str, request: &RoleInput) -> Result<RoleReceipt> {
-    let response = reqwest::Client::new()
-        .post(format!("{base}/app/api/graph/entity-roles"))
-        .timeout(Duration::from_secs(30))
-        .bearer_auth(token)
-        .json(request)
-        .send()
-        .await
-        .context("send the Person-Entity Role to the site")?;
-    let status = response.status();
-    if status != reqwest::StatusCode::CREATED {
-        anyhow::bail!("site refused the Person-Entity Role (HTTP {status})");
-    }
-    response
-        .json()
-        .await
-        .context("read the Person-Entity Role receipt")
 }
 
 async fn add(args: Add) -> Result<Receipt> {

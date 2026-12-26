@@ -3499,7 +3499,7 @@ test_graph_views_are_read_only_and_shape_bound if {
 }
 
 test_relationship_log_write_requires_interactive_lawyer_tier if {
-    every leaf in ["relationship-log", "relationships", "entity-roles"] {
+    every leaf in ["relationship-log", "relationships"] {
         path := ["app", "api", "graph", leaf]
         every session in [owner_session, admin_session, lawyer_session] {
             authz.allow with input as {"path": path, "method": "POST", "session": session}
