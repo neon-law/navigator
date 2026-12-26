@@ -3642,12 +3642,9 @@ async fn align_canonical_brand_seats(
         if key == NEON_LAW_BRAND {
             continue;
         }
-        let Some(current) = crate::firms::firm_id_for_brand_key(application_store, key).await?
-        else {
-            continue;
-        };
         let firm_id = owner_of(key);
-        if current == firm_id {
+        let holder = crate::firms::firm_id_for_brand_key(application_store, key).await?;
+        if holder.is_none_or(|holder| holder == firm_id) {
             continue;
         }
         crate::firms::move_brand(
