@@ -40,7 +40,7 @@ fn draft_body(url: &str, code: &str) -> Result<String> {
             && url.password().is_none()
             && url.query().is_none()
             && url.fragment().is_none()
-            && url.path() == format!("/app/projects/{code}"),
+            && url.path() == format!("/portal/projects/{code}"),
         "the invitation must link to the Project's portal page"
     );
     Ok(format!(
@@ -97,12 +97,19 @@ mod tests {
 
     #[test]
     fn the_draft_only_links_to_the_named_project_portal() {
-        let url = "https://member.example.test/app/projects/sample-project";
-        assert!(draft_body(url, "sample-project").unwrap().contains(url));
+        let brand = views::brand::BrandKey::GuiebShook;
+        let url = views::brand::project_portal_href(
+            brand.as_str(),
+            "sample-project",
+            Some(brand.canonical_host()),
+        )
+        .unwrap();
+        assert!(draft_body(&url, "sample-project").unwrap().contains(&url));
         for invalid in [
-            "https://member.example.test/app/projects/another-project",
+            "https://member.example.test/app/projects/sample-project",
+            "https://member.example.test/portal/projects/another-project",
             "https://git.example.test/firm/sample-project",
-            "https://member.example.test/app/projects/sample-project?preview=client",
+            "https://member.example.test/portal/projects/sample-project?preview=client",
         ] {
             assert!(draft_body(invalid, "sample-project").is_err());
         }
@@ -121,7 +128,7 @@ mod tests {
         answer(&firm, "GET", "/version", 200, version.clone()).await;
         let brand = wiremock::MockServer::start().await;
         answer(&brand, "GET", "/version", 200, version).await;
-        let portal_url = "https://www.brand.example.test/app/projects/sample-project";
+        let portal_url = "https://www.brand.example.test/portal/projects/sample-project";
         let door = format!("/app/api/projects/{id}/portal-invitation");
         let invitation = json!({"recipient": "member@example.test", "portal_url": portal_url});
         answer(&firm, "GET", &door, 200, invitation).await;
@@ -188,7 +195,7 @@ mod tests {
         .await;
         let invitation = json!({
             "recipient": "member@example.test",
-            "portal_url": "https://member.example.test/app/projects/sample-project",
+            "portal_url": "https://member.example.test/portal/projects/sample-project",
         });
         answer(&server, "GET", &door, 200, invitation).await;
         assert_eq!(

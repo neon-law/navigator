@@ -45,6 +45,7 @@ mod notation_handoff;
 mod overdue;
 mod project_approval;
 pub mod project_deadlines;
+mod project_portal;
 pub mod project_skill_list;
 pub mod project_skill_show;
 pub mod project_status;
@@ -79,6 +80,7 @@ pub fn list_tools() -> Vec<Value> {
         project_deadlines::cancel_descriptor(),
         project_deadlines::reopen_descriptor(),
         list_projects::descriptor(),
+        project_portal::descriptor(),
         project_status::descriptor(),
         link_person_project::descriptor(),
         list_tools::descriptor(),
@@ -222,6 +224,7 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "list_deadlines",
     "list_project_deadlines",
     "list_projects",
+    project_portal::NAME,
     "project_status",
     "list_tools",
     "glossary_list",
@@ -336,6 +339,7 @@ pub fn firm_tool(name: &str) -> bool {
     matches!(
         name,
         "list_projects"
+            | project_portal::NAME
             | "create_project"
             | "create_person"
             | "add_matter_note"
@@ -355,6 +359,7 @@ pub(crate) fn firm_record_tool(name: &str) -> bool {
         name,
         docket::LIST
             | docket::RECORD
+            | project_portal::NAME
             | overdue::LIST
             | overdue::COMPLETE
             | time::RECORD
@@ -422,13 +427,14 @@ pub async fn dispatch_single(
 }
 
 async fn dispatch_firm_tool(
-    application_store: &store::application_store::ApplicationStore,
+    state: &McpState,
     principal: &Principal,
     identity: Identity,
     firm: uuid::Uuid,
     name: &str,
     arguments: &Value,
 ) -> Result<Value, ToolError> {
+    let application_store = &state.application_store;
     let member = store::firms::membership_for_person(application_store, identity.person_id, firm)
         .await
         .map_err(|error| ToolError::Database(error.to_string()))?;
@@ -451,6 +457,7 @@ async fn dispatch_firm_tool(
         overdue::COMPLETE => overdue::complete(application_store, identity, firm, arguments).await,
         docket::LIST => docket::list(application_store, identity, firm, arguments).await,
         docket::RECORD => docket::record(application_store, identity, firm, arguments).await,
+        project_portal::NAME => project_portal::read(state, identity, firm, arguments).await,
         "create_project" => {
             create_project::call(application_store, Some(principal), arguments).await
         }
@@ -497,7 +504,7 @@ async fn dispatch_tool(
             };
         }
         return dispatch_firm_tool(
-            &state.application_store,
+            state,
             principal,
             caller.answer_identity()?,
             firm,

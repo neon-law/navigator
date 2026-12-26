@@ -705,18 +705,10 @@ async fn project_detail_data() -> Result<ProjectDetailView, ServerFnError> {
     // product (`review_memo`, `unclassified` lawyer/email uploads) never
     // reaches this list (#782). A document lists once, as its newest shared
     // revision; an older shared copy is history, not a second document.
-    let shared = store::documents::visibility::CLIENT;
-    let documents = store::assets::grouped_for_project(&application_store, id)
+    let documents = store::client_portal_read::visible_documents(&application_store, id)
         .await
         .map_err(server_error)?
         .into_iter()
-        .filter_map(|group| {
-            if group.revisions.is_empty() {
-                Some(group.current).filter(|d| d.visibility == shared)
-            } else {
-                group.revisions.into_iter().find(|d| d.visibility == shared)
-            }
-        })
         .map(|d| SharedDocument {
             id: d.id.to_string(),
             path: d.documents_path(),
@@ -925,6 +917,43 @@ async fn record_client_project_open(project_id: uuid::Uuid, person_id: uuid::Uui
     if let Err(error) = recorded {
         tracing::error!(%project_id, %error, "client Project open was not recorded");
     }
+}
+
+/// Check the signed engagement shown in the client Project view's documents
+/// or agreements. The caller has already applied the client access gate.
+///
+/// # Errors
+/// Returns a document or agreement read failure from the client view.
+#[cfg(feature = "server")]
+pub async fn client_signed_engagement_visible(
+    db: &store::application_store::ApplicationStore,
+    storage: &dyn cloud::StorageService,
+    project: uuid::Uuid,
+    client: uuid::Uuid,
+) -> Result<bool, String> {
+    for asset in store::client_portal_read::visible_documents(db, project)
+        .await
+        .map_err(|error| error.to_string())?
+    {
+        let name = asset
+            .slug
+            .as_deref()
+            .or(asset.filename.as_deref())
+            .unwrap_or_default();
+        if asset.kind.as_deref() == Some("onboarding")
+            && (asset.content_type == "application/pdf"
+                || name.to_ascii_lowercase().ends_with(".pdf"))
+            && store::onboarding::names_signed_letter(name, asset.signing.is_some())
+        {
+            return Ok(true);
+        }
+    }
+    let agreements = notation_rows_for_lens(db, storage, project, Some(client), "", false)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(agreements
+        .iter()
+        .any(|row| row.phase == AgreementPhase::Onboarding && row.signed_copy_ready))
 }
 
 #[cfg(feature = "server")]

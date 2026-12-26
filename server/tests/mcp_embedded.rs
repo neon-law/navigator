@@ -1415,6 +1415,7 @@ async fn exercise_mobile_connector() {
             "list_overdue_work",
             "list_projects",
             "list_time",
+            "project_portal_link",
             "record_docket_entry",
             "record_time"
         ]
