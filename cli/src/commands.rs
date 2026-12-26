@@ -1440,6 +1440,11 @@ pub enum ProjectsCmd {
         #[command(subcommand)]
         action: CommunicationCmd,
     },
+    /// Read or prepend to the Project's append-only, firm-internal Working Log.
+    Log {
+        #[command(subcommand)]
+        action: projects::working_log::WorkingLogCmd,
+    },
     /// List events on the shared Project calendar.
     Calendar(projects::calendar::ProjectCalendarArgs),
     /// Review matter billing and record claim activity.
@@ -4324,6 +4329,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             )
             .await
         }
+        ProjectsCmd::Log { action } => projects::working_log::run(action).await,
         ProjectsCmd::Communication { action } => match action {
             CommunicationCmd::Retire {
                 id,

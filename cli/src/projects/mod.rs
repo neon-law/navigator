@@ -92,6 +92,7 @@ pub mod time;
 pub mod trademark;
 pub mod trademark_filing;
 pub mod watch;
+pub mod working_log;
 mod workspace;
 pub mod workspace_root;
 mod workspace_sessions;

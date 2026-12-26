@@ -3152,6 +3152,12 @@ async fn check_project_deletion_references(
     {
         return Err(ProjectCommandError::Referenced("expunge_records".into()));
     }
+    if crate::working_log::exists_for_project(application_store, id)
+        .await
+        .map_err(probe_failed)?
+    {
+        return Err(ProjectCommandError::Referenced("working_log".into()));
+    }
     Ok(())
 }
 

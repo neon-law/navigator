@@ -1068,6 +1068,26 @@ ci_matter_content_denied if {
     input.session.source == "ci"
 }
 
+# Working Log (LAW-385): GET and POST /app/api/projects/{id}/working-log.
+# Privileged, firm-internal, append-only session log; never client-visible and
+# never exposed to CI document-scoped sessions. No edit or delete verbs exist.
+project_working_log_path if {
+    count(input.path) == 5
+    array.slice(input.path, 0, 3) == ["app", "api", "projects"]
+    input.path[4] == "working-log"
+}
+
+route_allow if {
+    project_working_log_path
+    input.method in {"GET", "POST"}
+    is_lawyer(input.session)
+}
+
+ci_matter_content_denied if {
+    project_working_log_path
+    input.session.source == "ci"
+}
+
 route_allow if {
     count(input.path) == 6
     array.slice(input.path, 0, 3) == ["app", "api", "projects"]

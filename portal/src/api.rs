@@ -1425,6 +1425,16 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "GET",
+            "/app/api/projects/{id}/working-log",
+            get(crate::working_log_api::list_working_log),
+        ),
+        (
+            "POST",
+            "/app/api/projects/{id}/working-log",
+            post(crate::working_log_api::append_working_log),
+        ),
+        (
+            "GET",
             "/app/api/projects/{id}/efilings",
             get(crate::efilings_api::list_efilings),
         ),
@@ -13484,6 +13494,8 @@ pub enum ApiError {
     /// direction, role, or consent value, a non-RFC 3339 time, or an empty
     /// body.
     CommunicationInvalid(String),
+    /// A Working Log write or query the caller can correct: an empty body or a non-positive limit.
+    WorkingLogInvalid(String),
     /// A `pages:` set the gate refuses: a `Y021` shape problem or a D-family
     /// composition finding, one per `;`.
     PagesInvalid(String),
@@ -14711,6 +14723,7 @@ impl IntoResponse for ApiError {
             | Self::DocketInvalid(message)
             | Self::ServiceInvalid(message)
             | Self::CommunicationInvalid(message)
+            | Self::WorkingLogInvalid(message)
             | Self::PagesInvalid(message)
             | Self::MalformedBody(message) => (
                 StatusCode::BAD_REQUEST,
