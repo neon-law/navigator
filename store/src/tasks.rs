@@ -751,6 +751,7 @@ pub async fn undo_done(
     id: Uuid,
     actor_id: Uuid,
 ) -> Result<ProjectTask, ProjectTaskError> {
+    type UndoStep = (Uuid, Option<String>, DateTime<Utc>, Option<String>);
     let mut tx = pg.0.begin().await?;
     let status: Option<String> = sqlx::query_scalar(
         "SELECT p.status FROM project p JOIN project_task t ON t.project_id=p.id
@@ -769,7 +770,6 @@ pub async fn undo_done(
         return Ok(before);
     }
     // The last two state changes, newest first: who made each, the state it left, and when.
-    type UndoStep = (Uuid, Option<String>, DateTime<Utc>, Option<String>);
     let steps: Vec<UndoStep> = sqlx::query_as(
         "SELECT actor_person_id, before_state->>'state', occurred_at, source FROM project_task_events \
          WHERE project_task_id=$1 AND event_kind='state_changed' ORDER BY occurred_at DESC, id DESC LIMIT 2",

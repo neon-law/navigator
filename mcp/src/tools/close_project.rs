@@ -76,6 +76,7 @@ pub async fn call(
     scope: &ReadScope,
     arguments: &Value,
 ) -> Result<Value, ToolError> {
+    use store::projects::{self, ProjectTransitionError, Transition};
     let args: Args = super::decode_args(arguments)?;
     if !args.attestation.unwrap_or(false) {
         return Err(ToolError::InvalidArguments(
@@ -83,7 +84,6 @@ pub async fn call(
         ));
     }
 
-    use store::projects::{self, ProjectTransitionError, Transition};
     let actor = match scope {
         ReadScope::Membership { person_id, role } | ReadScope::Directory { person_id, role } => {
             if !projects::can_access_as_lawyer(
