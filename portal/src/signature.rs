@@ -3094,6 +3094,9 @@ struct DocuSignContactListResponse {
     next_uri: String,
 }
 
+/// A contact sync holds a database lock across these calls, so each has a deadline.
+const CONTACT_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 fn validate_contact_item(
     item: &DocuSignContactItem,
     require_id: bool,
@@ -3160,6 +3163,7 @@ impl store::docusign_contacts::DocuSignAddressBook for DocuSignSignatureProvider
             let response = self
                 .http
                 .get(url.clone())
+                .timeout(CONTACT_REQUEST_TIMEOUT)
                 .bearer_auth(&token)
                 .send()
                 .await
@@ -3222,6 +3226,7 @@ impl store::docusign_contacts::DocuSignAddressBook for DocuSignSignatureProvider
         let response = self
             .http
             .post(url)
+            .timeout(CONTACT_REQUEST_TIMEOUT)
             .bearer_auth(token)
             .json(&serde_json::json!({
                 "contactList": [{
@@ -3271,6 +3276,7 @@ impl store::docusign_contacts::DocuSignAddressBook for DocuSignSignatureProvider
         let response = self
             .http
             .put(url)
+            .timeout(CONTACT_REQUEST_TIMEOUT)
             .bearer_auth(token)
             .json(&serde_json::json!({
                 "contactList": [{
@@ -3321,6 +3327,7 @@ impl store::docusign_contacts::DocuSignAddressBook for DocuSignSignatureProvider
         let response = self
             .http
             .delete(url)
+            .timeout(CONTACT_REQUEST_TIMEOUT)
             .bearer_auth(token)
             .send()
             .await
@@ -5455,6 +5462,23 @@ mod tests {
         assert_eq!(listed.len(), 2);
         assert_eq!(listed[0].contact_id, "ds-1");
         assert_eq!(listed[1].contact_id, "ds-page2");
+    }
+
+    #[tokio::test]
+    async fn docusign_address_book_gives_up_when_docusign_stops_responding() {
+        use store::docusign_contacts::DocuSignAddressBook;
+        // Accepts connections and never answers.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let provider = docusign(format!("http://{}", silent.local_addr().unwrap()));
+        let emails = ["signer@example.test".to_string()];
+        tokio::time::pause();
+        let (listed, created, updated, deleted) = tokio::join!(
+            provider.list_contacts(),
+            provider.create_contact("Synthetic Signer", &emails),
+            provider.update_contact("ds-1", "Synthetic Signer", &emails),
+            provider.delete_contact("ds-1"),
+        );
+        assert!(listed.is_err() && created.is_err() && updated.is_err() && deleted.is_err());
     }
 
     #[tokio::test]

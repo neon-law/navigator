@@ -219,6 +219,7 @@ impl DocuSignJwtAuth {
         let resp = self
             .http
             .post(&url)
+            .timeout(std::time::Duration::from_secs(15))
             .form(&[
                 ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
                 ("assertion", &assertion),
