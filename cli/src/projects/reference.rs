@@ -38,7 +38,7 @@ fn project_code(project: Option<&str>) -> Result<String> {
         .ok_or_else(|| anyhow!("pass --project or run from a Project checkout"))
 }
 
-fn host_from_manifest(host: Option<&str>) -> Option<String> {
+pub(super) fn host_from_manifest(host: Option<&str>) -> Option<String> {
     host.map(str::to_string)
         .or_else(|| manifest::read(Path::new(".")).and_then(|m| m.host))
 }
@@ -181,7 +181,7 @@ pub async fn types(host: Option<&str>, jurisdiction: &str) -> ExitCode {
     print_result(result)
 }
 
-async fn coordinates(
+pub(super) async fn coordinates(
     host: Option<&str>,
     project: Option<&str>,
 ) -> Result<(String, String, uuid::Uuid)> {

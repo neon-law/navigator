@@ -2128,6 +2128,21 @@ async fn check_plan_matter_pages() {
         );
     }
 
+    nest_example_courthouse(&pg).await;
+    sqlx::query("UPDATE project SET jurisdiction_id=(SELECT id FROM jurisdiction WHERE code='ZZ-EXAMPLE-COURT-MAIN')")
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    let html = page("").await;
+    for part in [
+        "Example Courthouse",
+        "Example County Court",
+        "12 Main St",
+        "Open in OpenStreetMap",
+    ] {
+        assert!(html.contains(part), "the overview lacks {part}");
+    }
+
     sqlx::query("DELETE FROM person_firm_role WHERE person_id=$1")
         .bind(lawyer)
         .execute(pg.pool())
@@ -2233,4 +2248,63 @@ async fn a_plan_matter_shows_its_plan_and_billing_on_every_tab_and_its_history_o
         .await
         .unwrap();
     assert!(rendered.success(), "the matter's pages");
+}
+
+/// Give every jurisdiction row the code of one state, and nest a courthouse in it.
+async fn nest_example_courthouse(pg: &PostgresDb) {
+    sqlx::query("DELETE FROM jurisdiction WHERE code IS NULL AND id NOT IN (SELECT jurisdiction_id FROM entity)")
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE jurisdiction SET code='ZZ', jurisdiction_type='state'")
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "WITH county AS (INSERT INTO jurisdiction(name,code,jurisdiction_type,parent_id)
+             SELECT 'Example County','ZZ-EXAMPLE','county',id FROM jurisdiction WHERE code='ZZ' RETURNING id),
+         court AS (INSERT INTO jurisdiction(name,code,jurisdiction_type,parent_id)
+             SELECT 'Example County Court','ZZ-EXAMPLE-COURT','court',id FROM county RETURNING id)
+         INSERT INTO jurisdiction(name,code,jurisdiction_type,parent_id,address_lines,longitude,latitude)
+             SELECT 'Example Courthouse','ZZ-EXAMPLE-COURT-MAIN','courthouse',id,ARRAY['12 Main St'],-115,36 FROM court",
+    )
+    .execute(pg.pool())
+    .await
+    .unwrap();
+}
+
+/// A Project points at a courthouse by code, and the default list still offers only the rows that govern.
+#[tokio::test]
+async fn a_project_points_at_the_narrowest_jurisdiction_its_venue_supports() {
+    let fx = Fixture::new(None).await.unwrap();
+    fx.participate().await;
+    nest_example_courthouse(&fx.pg).await;
+
+    let list = async |query: &str| {
+        let path = format!("/app/api/jurisdictions{query}");
+        let response = fx.get(&path, Some(Role::Lawyer), Some(fx.lawyer)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let rows = json(response).await;
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["code"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(list("").await, ["ZZ"]);
+    assert_eq!(
+        list("?within=ZZ-EXAMPLE").await,
+        ["ZZ-EXAMPLE-COURT", "ZZ-EXAMPLE-COURT-MAIN"]
+    );
+
+    let path = format!("/app/api/projects/{}/jurisdiction", fx.project);
+    let point_at = |code: &str| {
+        let body = serde_json::json!({ "code": code });
+        fx.write("PUT", &path, fx.lawyer, body)
+    };
+    assert_eq!(
+        point_at("ZZ-EXAMPLE-COURT-MAIN").await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert!(point_at("ZZ-NOWHERE").await.status().is_client_error());
 }

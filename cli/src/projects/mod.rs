@@ -48,6 +48,7 @@ pub mod jj;
 mod jj_changes;
 pub mod jj_commands;
 pub mod jj_log;
+pub mod jurisdiction;
 pub mod labels;
 pub mod lifecycle;
 pub mod lifecycle_read;

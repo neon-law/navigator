@@ -41,7 +41,7 @@ pub async fn call(
     let rows = store::entities::directory(firms.as_deref(), None).await?;
     // Both reference tables live in the same engine as `entity` now.
     let types = store::entity_types::list(application_store, &[]).await?;
-    let jurs = store::jurisdictions::list_all(application_store).await?;
+    let jurs = store::jurisdictions::list_governing(application_store).await?;
 
     let by_type = |id: uuid::Uuid| {
         types

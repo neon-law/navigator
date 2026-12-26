@@ -14,12 +14,18 @@ struct Seed {
 #[derive(Debug, Deserialize)]
 struct Record {
     code: String,
+    #[serde(default)]
+    parent: Option<String>,
 }
 
 fn seeded_codes() -> std::collections::HashSet<String> {
     let seed: Seed = serde_yaml::from_str(store::seed::JURISDICTION_SEED_YAML)
         .expect("Jurisdiction.yaml parses against the schema-true shape");
-    seed.records.into_iter().map(|r| r.code).collect()
+    seed.records
+        .into_iter()
+        .filter(|record| record.parent.is_none())
+        .map(|record| record.code)
+        .collect()
 }
 
 fn repo_root() -> PathBuf {
@@ -76,6 +82,16 @@ fn every_validator_jurisdiction_code_is_seeded() {
             codes.contains(code),
             "rules::f110 accepts jurisdiction `{code}`, but store/seeds/Jurisdiction.yaml has no row for it"
         );
+    }
+}
+
+/// A court is a place inside a body of law, so no Template declares one.
+#[test]
+fn the_validator_accepts_no_jurisdiction_narrower_than_a_state() {
+    assert!(store::seed::JURISDICTION_SEED_YAML.contains("jurisdiction_type: courthouse"));
+    let codes = seeded_codes();
+    for (code, _prefix) in rules::JURISDICTIONS.iter() {
+        assert!(codes.contains(code), "{code} does not govern");
     }
 }
 

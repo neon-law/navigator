@@ -7,7 +7,8 @@ outstanding balance.
 
 A Project's Jujutsu repository declares its governing jurisdiction as `project.jurisdiction: NV` in `navigator.yaml`.
 Run `navigator project sync` to project that code to the Project before generating an invoice. An absent declaration
-leaves the current Project jurisdiction in place.
+leaves the current Project jurisdiction in place. A narrower [Jurisdiction](glossary/jurisdiction.md), such as a county
+or courthouse, collects into its state's account.
 
 Each payment destination belongs to one Firm and one state. Before enabling collection, verify the payout bank, client
 ownership, and how the processor handles fees and chargebacks. Keep the bank verification in the private Firm record.

@@ -669,6 +669,7 @@ fn lookup_column(field: &str) -> &str {
         "firm" => "firm_id",
         "brand" => "brand_id",
         "jurisdiction" => "jurisdiction_id",
+        "parent" => "parent_id",
         "entity_type" => "entity_type_id",
         "mailroom" => "mailroom_id",
         "address" => "address_id",
@@ -1667,6 +1668,7 @@ mod tests {
             ("20261226003000_project_close_task_event_source.sql", include_str!("../postgres/migrations/20261226003000_project_close_task_event_source.sql")),
             ("20261226190000_invoice_debit.sql", include_str!("../postgres/migrations/20261226190000_invoice_debit.sql")),
             ("20261226193000_project_calendar_snapshot.sql", include_str!("../postgres/migrations/20261226193000_project_calendar_snapshot.sql")),
+            ("20261226200000_nested_jurisdictions.sql", include_str!("../postgres/migrations/20261226200000_nested_jurisdictions.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

@@ -920,6 +920,7 @@ impl From<store::jurisdictions::JurisdictionError> for ToolError {
             // The unique code index is caller-correctable: the model can
             // retry with a different code.
             E::CodeTaken | E::NameTaken => ToolError::Conflict(err.to_string()),
+            E::WrongParent => ToolError::InvalidArguments(err.to_string()),
             E::WriteReturnedNothing | E::Postgres(_) => ToolError::Internal(err.to_string()),
         }
     }

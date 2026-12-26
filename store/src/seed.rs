@@ -3030,6 +3030,15 @@ struct JurisdictionRec {
     name: String,
     code: String,
     jurisdiction_type: String,
+    /// The next wider row's code. The file lists a parent before its children.
+    #[serde(default)]
+    parent: Option<String>,
+    #[serde(default)]
+    address_lines: Vec<String>,
+    #[serde(default)]
+    longitude: Option<f64>,
+    #[serde(default)]
+    latitude: Option<f64>,
 }
 
 /// Materialize the authored firm glossary into `glossary_term` rows — in
@@ -3064,12 +3073,26 @@ async fn seed_jurisdictions(
         {
             continue;
         }
-        match jurisdictions::create(
-            application_store,
-            &NewJurisdiction::new(rec.name, rec.code, rec.jurisdiction_type),
-        )
-        .await
+        let mut input = NewJurisdiction::new(rec.name, rec.code, rec.jurisdiction_type);
+        if let Some(code) = &rec.parent {
+            // A database whose row for the wider place has no code keeps that row. The places inside it wait for the
+            // code rather than stopping the boot.
+            let Some(parent) = jurisdictions::find_by_code(application_store, code).await? else {
+                tracing::warn!(parent = %code, "jurisdiction seed skipped a place whose parent has no row");
+                continue;
+            };
+            input = input.under(parent.id);
+        }
+        if let Some(point) = rec
+            .longitude
+            .zip(rec.latitude)
+            .and_then(|(longitude, latitude)| {
+                crate::addresses::AddressPoint::new(longitude, latitude)
+            })
         {
+            input = input.at(rec.address_lines, point);
+        }
+        match jurisdictions::create(application_store, &input).await {
             Ok(_) => report.jurisdictions_inserted += 1,
             // A concurrent boot won the unique index (`code` in SurrealDB,
             // `name` in PostgreSQL) between the check and the insert; the
@@ -4889,7 +4912,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(usize::try_from(held).unwrap(), first.jurisdictions_inserted);
-            assert!(crate::jurisdictions::list_all(&db)
+            assert!(crate::jurisdictions::list_governing(&db)
                 .await
                 .unwrap()
                 .is_empty());
@@ -8643,7 +8666,9 @@ records:
             seed_canonical(&application_store, &fs_storage().await)
                 .await
                 .expect("seed");
-            let js = jurisdictions::list_all(&application_store).await.unwrap();
+            let js = jurisdictions::list_governing(&application_store)
+                .await
+                .unwrap();
             // 50 states + DC + the ISO 3166-1 country set (alpha-3 codes,
             // with United States and Germany on their pre-ISO codes) + Global.
             assert_eq!(js.len(), 249);
@@ -8667,6 +8692,28 @@ records:
             // name, so a name-keyed answer can never be ambiguous.
             assert_eq!(by_code("GA").name, "Georgia");
             assert_eq!(by_code("GEO").name, "Georgia (country)");
+            // Every court row hangs from a state or country, and each courthouse can be put on a map.
+            let mut courthouses = 0;
+            for code in ["CA", "NV", "WA", "US"] {
+                for row in jurisdictions::list_within(&application_store, code)
+                    .await
+                    .unwrap()
+                {
+                    let line = jurisdictions::lineage(&application_store, row.id)
+                        .await
+                        .unwrap();
+                    assert_eq!(line.last().unwrap().code, code, "{}", row.code);
+                    if row.jurisdiction_type == "courthouse" {
+                        assert!(
+                            row.point.is_some() && row.address_lines.len() > 1,
+                            "{}",
+                            row.code
+                        );
+                        courthouses += 1;
+                    }
+                }
+            }
+            assert!(courthouses > 0);
         })
         .await;
     }

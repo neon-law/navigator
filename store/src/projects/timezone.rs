@@ -160,7 +160,7 @@ pub async fn calendar_timezone(
             .map_err(|_| ProjectStoreError::InvalidCalendarTimezone);
     }
     if let Some(id) = project.jurisdiction_id {
-        if let Some(zone) = crate::jurisdictions::find_by_id(db, id)
+        if let Some(zone) = crate::jurisdictions::governing(db, id)
             .await?
             .and_then(|jurisdiction| jurisdiction_zone(&jurisdiction.code))
         {
@@ -303,6 +303,18 @@ mod tests {
                     .await
                     .unwrap();
                 project.jurisdiction_id = Some(place.id);
+                assert_eq!(calendar_timezone(&db, &project).await.unwrap(), zone);
+                // A county inside the state keeps the state's zone.
+                let county = crate::jurisdictions::NewJurisdiction::new(
+                    format!("Example County, {name}"),
+                    format!("{code}-EXAMPLE"),
+                    "county",
+                )
+                .under(place.id);
+                let county = crate::jurisdictions::find_or_create(&db, &county)
+                    .await
+                    .unwrap();
+                project.jurisdiction_id = Some(county.id);
                 assert_eq!(calendar_timezone(&db, &project).await.unwrap(), zone);
             }
         })

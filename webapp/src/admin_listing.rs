@@ -192,6 +192,19 @@ pub struct AdminListingView {
     /// the fixed-order ones. See [`sorted_view`].
     #[serde(default)]
     pub sort: Option<SortableState>,
+    /// Trees drawn above the table, for rows that nest inside each other.
+    #[serde(default)]
+    pub trees: Vec<ListingTree>,
+    /// The element id of each row a tree links to, row for row; empty for a row in no tree.
+    #[serde(default)]
+    pub row_ids: Vec<String>,
+}
+
+/// One tree of nested rows. Each node links to the row whose id is `{prefix}-{node.id}`.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct ListingTree {
+    pub prefix: String,
+    pub nodes: Vec<crate::components::stage_graph::StageNode>,
 }
 
 /// What a sortable listing needs beyond its rows: which columns sort, the active
@@ -585,6 +598,8 @@ pub async fn view(
         address_column: None,
         role,
         pagination: None,
+        trees: Vec::new(),
+        row_ids: Vec::new(),
     }
 }
 
@@ -626,6 +641,11 @@ pub fn AdminListingScaffold(view: AdminListingView) -> Element {
                         }
                     }
                 }
+                for tree in view.trees.iter() {
+                    div { key: "{tree.prefix}", class: "card listing-tree",
+                        crate::components::stage_graph::StageGraph { nodes: tree.nodes.clone(), id_prefix: tree.prefix.clone() }
+                    }
+                }
                 div { class: "card table-wrap",
                     DataTable {
                         columns,
@@ -638,7 +658,7 @@ pub fn AdminListingScaffold(view: AdminListingView) -> Element {
                             }
                         }
                         for (row_index, row) in view.rows.iter().enumerate() {
-                            tr { class: "admin-listing-row",
+                            tr { class: "admin-listing-row", id: view.row_ids.get(row_index).filter(|id| !id.is_empty()).cloned(),
                                 for (column_index, cell) in row.iter().enumerate() {
                                     td { class: "admin-listing-cell",
                                         if let Some(address) = view.address_column.as_ref()

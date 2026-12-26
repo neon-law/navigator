@@ -142,7 +142,7 @@ pub(crate) async fn has_credit_jurisdiction(
     project: Uuid,
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM project p JOIN jurisdiction j ON j.id=p.jurisdiction_id
+        "SELECT EXISTS(SELECT 1 FROM project p JOIN jurisdiction j ON j.id=jurisdiction_governing(p.jurisdiction_id)
          WHERE p.id=$1 AND p.self_serve AND j.jurisdiction_type='state'
            AND p.code IN ('navigator-' || p.client_dri_person_id::text,
              'navigator-' || replace(p.client_dri_person_id::text,'-','') || '-' || replace(p.firm_id::text,'-','')))",

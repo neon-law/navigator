@@ -2864,8 +2864,13 @@ fn canonical_document(base: &str) -> Value {
         },
         "/app/api/jurisdictions": {
           "get": {
-            "summary": "List all jurisdictions",
+            "summary": "List jurisdictions",
+            "description": "Every state, country, and Global by name; with `within`, every county, district, court, and courthouse inside that code.",
             "x-mcp-tool": "list_jurisdictions",
+            "parameters": [
+              { "name": "within", "in": "query", "required": false, "schema": { "type": "string" },
+                "description": "A jurisdiction code, e.g. `CA`." }
+            ],
             "responses": {
               "200": { "description": "Jurisdiction list", "content": { "application/json": {
                 "schema": { "type": "array",
@@ -5509,8 +5514,8 @@ fn canonical_document(base: &str) -> Value {
         },
         "/app/api/projects/{id}/jurisdiction": {
           "put": {
-            "summary": "Sync the Project's governing jurisdiction",
-            "description": "Project the repository's navigator.yaml project.jurisdiction code into Navigator. Requires firm-side Project participation.",
+            "summary": "Set the Project's jurisdiction",
+            "description": "Point the Project at the narrowest jurisdiction its venue supports, by code: a state, or a county, court, or courthouse inside one. navigator project jurisdiction set and the repository's navigator.yaml project.jurisdiction both write it. Requires firm-side Project participation.",
             "parameters": [
               { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
             ],
@@ -9556,15 +9561,19 @@ fn canonical_document(base: &str) -> Value {
           },
           "Jurisdiction": {
             "type": "object",
-            "required": ["id", "name", "code", "jurisdiction_type", "inserted_at", "updated_at"],
+            "required": ["id", "name", "code", "jurisdiction_type", "parent_id", "address_lines", "inserted_at", "updated_at"],
             "properties": {
               "id":          { "type": "string", "format": "uuid" },
               "name":        { "type": "string" },
               "code":        { "type": "string",
                                "description": "Short code, e.g. `NV`, `CA`, `US`." },
               "jurisdiction_type": { "type": "string",
-                                     "enum": ["state", "country"],
-                                     "description": "`state` (US state or DC) or `country` (federal sovereign)." },
+                                     "enum": ["state", "country", "global", "county", "district", "court", "courthouse"],
+                                     "description": "`state`, `country`, and `global` govern; the others narrow one of them through `parent_id`." },
+              "parent_id":   { "type": ["string", "null"], "format": "uuid",
+                               "description": "The next wider jurisdiction; null for one that governs." },
+              "address_lines": { "type": "array", "items": { "type": "string" },
+                                 "description": "A courthouse's postal lines; empty otherwise." },
               "inserted_at": { "type": "string" },
               "updated_at":  { "type": "string" }
             }

@@ -1387,6 +1387,11 @@ pub enum ProjectsCmd {
         #[command(subcommand)]
         action: ParticipantCmd,
     },
+    /// Point this Project at the narrowest jurisdiction its venue supports.
+    Jurisdiction {
+        #[command(subcommand)]
+        action: JurisdictionCmd,
+    },
     /// Reference a counterparty Person or Entity from this Project without
     /// granting them any standing on it.
     Reference {
@@ -3756,6 +3761,27 @@ impl PartyOpt {
 }
 
 #[derive(Subcommand)]
+pub enum JurisdictionCmd {
+    /// List the counties, districts, courts, and courthouses inside a jurisdiction.
+    List {
+        /// The code to look inside, e.g. `CA`.
+        #[arg(long)]
+        within: String,
+        #[command(flatten)]
+        host: HostOpt,
+    },
+    /// Set the live Project's jurisdiction, then name any narrower one its venue could use. Moves no document.
+    Set {
+        /// The jurisdiction's code, from `navigator project jurisdiction list`.
+        code: String,
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum ReferenceCmd {
     /// List this Project's references with their party identifiers and reasons.
     List {
@@ -5076,6 +5102,18 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     details.into_overrides(),
                 )
                 .await
+            }
+        },
+        ProjectsCmd::Jurisdiction { action } => match action {
+            JurisdictionCmd::List { within, host } => {
+                projects::jurisdiction::list(host.host.as_deref(), &within).await
+            }
+            JurisdictionCmd::Set {
+                code,
+                project,
+                host,
+            } => {
+                projects::jurisdiction::set(host.host.as_deref(), project.as_deref(), &code).await
             }
         },
         ProjectsCmd::Reference { action } => match action {
@@ -10101,6 +10139,8 @@ mod signed_out_dispatch_tests {
                 ],
                 &[&["--transaction", ID, "--confirm"][..], &p].concat(),
             ),
+            with(&["project", "jurisdiction", "list", "--within", "NV"], &h),
+            with(&["project", "jurisdiction", "set", "NV"], &p),
             with(&["project", "reference", "list"], &p),
             with(
                 &["project", "reference", "types", "--jurisdiction", "Nevada"],

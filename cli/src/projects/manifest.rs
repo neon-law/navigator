@@ -1128,8 +1128,18 @@ fn lint_handle(path: &Path, key: &str, value: &serde_yaml::Value) -> Vec<Manifes
         | "shared_slack_channel"
         | "shared_notion_page" => is_https_url(&value),
         "legal_plan" => true,
-        "jurisdiction" | "firm_office" => {
-            value.len() == 2 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+        "firm_office" => value.len() == 2 && value.bytes().all(|byte| byte.is_ascii_uppercase()),
+        // A state code, or one narrowed by county, court, and courthouse: `CA-LOS-ANGELES`.
+        "jurisdiction" => {
+            let mut parts = value.split('-');
+            parts.next().is_some_and(|state| {
+                state.len() == 2 && state.bytes().all(|byte| byte.is_ascii_uppercase())
+            }) && parts.all(|part| {
+                !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+            })
         }
         "calendar_id" => model::projects::is_valid_calendar_id(&value),
         "drive_folder_id" => model::projects::is_valid_drive_folder_id(&value),
@@ -1564,6 +1574,18 @@ mod tests {
         assert!(!lint_contents(Path::new(FILE), source)
             .iter()
             .any(|finding| finding.message.contains("jurisdiction")));
+        for (code, accepted) in [
+            ("NV-EXAMPLE-DISTRICT-MAIN2", true),
+            ("Nevada", false),
+            ("NV-", false),
+            ("NV-example", false),
+            ("NEV-EXAMPLE", false),
+        ] {
+            let refused = lint_contents(Path::new(FILE), &source.replace("NV", code))
+                .iter()
+                .any(|finding| finding.message.contains("jurisdiction"));
+            assert_eq!(!refused, accepted, "{code}");
+        }
     }
 
     #[test]

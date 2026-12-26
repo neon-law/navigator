@@ -230,6 +230,14 @@ values = [
 ]
 
 [[names]]
+reason = "Public courthouses in the jurisdiction seed (store/seeds/Jurisdiction.yaml): the Superior Court of California's Stanley Mosk Courthouse in Los Angeles, and its San Luis Obispo courthouse on Monterey Street."
+values = [
+  "Stanley Mosk",
+  "Stanley Mosk Courthouse",
+  "San Luis Obispo Courthouse",
+]
+
+[[names]]
 reason = "Synthetic design-gallery demo attributions: the marketing-band showcase's sample testimonial quotes (webapp/src/design.rs and its SSR test)."
 values = ["Aries Ram", "Taurus Bull"]
 

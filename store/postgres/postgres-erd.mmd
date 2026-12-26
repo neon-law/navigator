@@ -1352,11 +1352,15 @@ erDiagram
         string source_id
     }
     jurisdiction {
+        string address_lines
         string code
         uuid id
         datetime inserted_at
         string jurisdiction_type
+        number latitude
+        number longitude
         string name
+        uuid parent_id
         datetime updated_at
     }
     lead {
@@ -3122,6 +3126,7 @@ erDiagram
     firm }o--|| journal_source_reference : references
     firm }o--|| journal_source_snapshot : references
     journal_source_reference }o--|| journal_source_snapshot : references
+    jurisdiction }o--|| jurisdiction : references
     firm }o--|| lead_intake : references
     lead }o--|| lead_intake : references
     firm }o--|| legal_plan : references

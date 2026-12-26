@@ -520,7 +520,7 @@ fn details_card(view: &LawyerDetailView) -> Element {
                 if let Some(entity) = &view.entity_name { dt { "Entity" } dd { "{entity}" } }
                 dt { "Brand" } dd { "{view.brand_name}" }
                 dt { "Jurisdiction" }
-                dd { match &view.jurisdiction { Some(name) => rsx! { "{name}" }, None => rsx! { span { class: "muted", "Not set" } } } }
+                dd { match &view.jurisdiction { Some(jurisdiction) => rsx! { crate::jurisdiction_map::JurisdictionMap { jurisdiction: jurisdiction.clone() } }, None => rsx! { span { class: "muted", "Not set" } } } }
                 dt { "Trust account" }
                 dd { match &view.trust_account { Some(name) => rsx! { "{name}" }, None => rsx! { span { class: "muted", "None: trust invoices are refused" } } } }
                 if let Some(jurisdiction) = &view.onboarding_jurisdiction {
@@ -1549,7 +1549,10 @@ mod tests {
             entity_name: Some("Cruller LLC".into()),
             brand: "guieb-shook".into(),
             brand_name: "Guieb Shook".into(),
-            jurisdiction: Some("California".into()),
+            jurisdiction: Some(crate::jurisdiction_map::JurisdictionView {
+                name: "California".into(),
+                ..Default::default()
+            }),
             trust_account: Some("CA IOLTA".into()),
             onboarding_jurisdiction: Some("CA".into()),
             description: Some("A dispute about donuts.".into()),
@@ -1625,7 +1628,8 @@ mod tests {
             "A dispute about donuts.",
             "Cruller LLC",
             "Guieb Shook",
-            "<dt>Jurisdiction</dt><dd>California</dd>",
+            "<dt>Jurisdiction</dt><dd><button",
+            r#"commandfor="matter-jurisdiction""#,
             "<dt>Trust account</dt><dd>CA IOLTA</dd>",
             "<dt>Onboarding jurisdiction</dt><dd>CA</dd>",
             r#"datetime="2026-01-02T03:04:05Z" data-local"#,

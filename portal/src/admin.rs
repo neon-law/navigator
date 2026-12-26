@@ -5581,7 +5581,7 @@ async fn entities_csv(
     let types = store::entity_types::list(&application_store, &[])
         .await
         .unwrap_or_default();
-    let jurs = store::jurisdictions::list_all(&application_store)
+    let jurs = store::jurisdictions::list_governing(&application_store)
         .await
         .unwrap_or_default();
     let by_type = |id: Uuid| {

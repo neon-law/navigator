@@ -263,6 +263,7 @@ async fn upsert_entity(
     let code = org.jurisdiction.trim().to_ascii_uppercase();
     let jurisdiction = store::jurisdictions::find_by_code(application_store, &code)
         .await?
+        .filter(store::jurisdictions::Jurisdiction::governs)
         .ok_or_else(|| anyhow!("unknown jurisdiction code `{code}`"))?;
 
     let url = match &org.url {

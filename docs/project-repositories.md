@@ -1835,6 +1835,9 @@ calendar uses the governing jurisdiction's single zone, then the zone shared by 
 `America/New_York`; changing the default leaves saved Deadline dates and hearing instants in place.
 `navigator project create --onboarding-jurisdiction <state>` and `navigator project set --jurisdiction <state>` set the
 onboarding jurisdiction; Project status and the lawyer's matter details show it.
+`navigator project jurisdiction set <code>` points the Project at the narrowest [Jurisdiction](glossary/jurisdiction.md)
+its venue supports, down to a courthouse, without a document sync, and
+`navigator project jurisdiction list --within <code>` lists the places inside one.
 
 **Firm assignment.** `store::schema::apply` assigns each unowned Project to the Firm wearing its brand, then to the
 anchor Firm only when no Firm wears that brand. It never creates a Firm and preserves existing assignments.

@@ -33,9 +33,8 @@ async fn requested_sort() -> String {
         .unwrap_or_default()
 }
 
-/// Lawyer jurisdictions directory — the reference table of jurisdictions
-/// (name + code), ordered by code as the page was. Gate first, then read,
-/// then project.
+/// Lawyer jurisdictions directory — every Jurisdiction (name + code) in code order, under a tree for each state that
+/// holds narrower ones. Gate first, then read, then project.
 #[server]
 pub async fn list_jurisdictions() -> Result<AdminListingView, ServerFnError> {
     // Gate before touching the query, so a non-lawyer caller never
@@ -43,19 +42,73 @@ pub async fn list_jurisdictions() -> Result<AdminListingView, ServerFnError> {
     let role = crate::admin_listing::require_lawyer().await?;
 
     let application_store = consume_context::<store::application_store::ApplicationStore>();
-    let mut rows = store::jurisdictions::list_all(&application_store)
+    let mut rows = store::jurisdictions::list_governing(&application_store)
         .await
         .map_err(|e| ServerFnError::new(e.to_string()))?;
+    rows.extend(
+        store::jurisdictions::list_nested(&application_store)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?,
+    );
     rows.sort_by(|a, b| a.code.cmp(&b.code));
+    let (trees, row_ids) = jurisdiction_trees(&rows);
 
-    Ok(crate::admin_listing::view(
+    let mut view = crate::admin_listing::view(
         role,
         "Lawyer | Jurisdictions",
         "Jurisdictions",
         &["Name", "Code"],
         rows.into_iter().map(|j| vec![j.name, j.code]).collect(),
     )
-    .await)
+    .await;
+    (view.trees, view.row_ids) = (trees, row_ids);
+    Ok(view)
+}
+
+/// A tree for each governing row that holds narrower ones, and the element id its nodes give each row.
+#[cfg(feature = "server")]
+fn jurisdiction_trees(
+    rows: &[store::jurisdictions::Jurisdiction],
+) -> (Vec<crate::admin_listing::ListingTree>, Vec<String>) {
+    let by_id: std::collections::HashMap<_, _> = rows.iter().map(|row| (row.id, row)).collect();
+    let mut row_ids = vec![String::new(); rows.len()];
+    let mut trees = Vec::new();
+    for root in rows.iter().filter(|row| row.governs()) {
+        let inside: Vec<usize> = (0..rows.len())
+            .filter(|&index| {
+                let mut top = &rows[index];
+                while let Some(parent) = top.parent_id.and_then(|id| by_id.get(&id)) {
+                    top = parent;
+                }
+                top.id == root.id
+            })
+            .collect();
+        if inside.len() < 2 {
+            continue;
+        }
+        let prefix = root.code.to_ascii_lowercase();
+        let nodes = inside
+            .into_iter()
+            .map(|index| {
+                let row = &rows[index];
+                let id = row.code.to_ascii_lowercase();
+                row_ids[index] = format!("{prefix}-{id}");
+                let parent = row.parent_id.and_then(|id| by_id.get(&id));
+                crate::components::stage_graph::StageNode {
+                    id,
+                    title: row.name.clone(),
+                    price: None,
+                    cadence: None,
+                    after: parent
+                        .map(|parent| parent.code.to_ascii_lowercase())
+                        .into_iter()
+                        .collect(),
+                }
+            })
+            .collect();
+        trees.push(crate::admin_listing::ListingTree { prefix, nodes });
+    }
+    (trees, row_ids)
 }
 
 /// Lawyer jurisdictions directory component.
@@ -822,4 +875,53 @@ pub async fn list_questions() -> Result<AdminListingView, ServerFnError> {
 pub fn LawyerQuestions() -> Element {
     let resource = use_server_future(list_questions)?;
     render_resource(&resource)
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::jurisdiction_trees;
+    use store::jurisdictions::Jurisdiction;
+
+    fn row(name: &str, code: &str, parent: Option<&Jurisdiction>) -> Jurisdiction {
+        Jurisdiction {
+            id: uuid::Uuid::now_v7(),
+            name: name.into(),
+            code: code.into(),
+            jurisdiction_type: "court".into(),
+            parent_id: parent.map(|row| row.id),
+            address_lines: Vec::new(),
+            point: None,
+            inserted_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        }
+    }
+
+    #[test]
+    fn only_a_state_with_places_inside_it_draws_a_tree() {
+        let bare = row("Arizona", "AZ", None);
+        let state = row("Nevada", "NV", None);
+        let county = row("Example County", "NV-EXAMPLE", Some(&state));
+        let court = row("Example Court", "NV-EXAMPLE-COURT", Some(&county));
+        let (trees, row_ids) = jurisdiction_trees(&[bare, state, county, court]);
+
+        assert_eq!(
+            row_ids,
+            ["", "nv-nv", "nv-nv-example", "nv-nv-example-court"]
+        );
+        assert_eq!(trees.len(), 1);
+        assert_eq!(trees[0].prefix, "nv");
+        let nodes: Vec<_> = trees[0]
+            .nodes
+            .iter()
+            .map(|node| (node.id.as_str(), node.after.join(",")))
+            .collect();
+        assert_eq!(
+            nodes,
+            [
+                ("nv", String::new()),
+                ("nv-example", "nv".into()),
+                ("nv-example-court", "nv-example".into()),
+            ]
+        );
+    }
 }

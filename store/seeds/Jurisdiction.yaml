@@ -751,3 +751,230 @@ records:
   - name: Zimbabwe
     code: ZWE
     jurisdiction_type: country
+  - name: "Kern County, California"
+    code: CA-KERN
+    jurisdiction_type: county
+    parent: CA
+  - name: "Superior Court of California, County of Kern"
+    code: CA-KERN-SUPERIOR
+    jurisdiction_type: court
+    parent: CA-KERN
+  - name: "Metropolitan Division, Bakersfield"
+    code: CA-KERN-SUPERIOR-METROPOLITAN
+    jurisdiction_type: courthouse
+    parent: CA-KERN-SUPERIOR
+    address_lines:
+      - "1215 Truxtun Avenue"
+      - "Bakersfield, CA 93301"
+    longitude: -119.0155399
+    latitude: 35.3732424
+  - name: "Los Angeles County, California"
+    code: CA-LOS-ANGELES
+    jurisdiction_type: county
+    parent: CA
+  - name: "Superior Court of California, County of Los Angeles"
+    code: CA-LOS-ANGELES-SUPERIOR
+    jurisdiction_type: court
+    parent: CA-LOS-ANGELES
+  - name: "Pasadena Courthouse"
+    code: CA-LOS-ANGELES-SUPERIOR-PASADENA
+    jurisdiction_type: courthouse
+    parent: CA-LOS-ANGELES-SUPERIOR
+    address_lines:
+      - "300 East Walnut Street"
+      - "Pasadena, CA 91101"
+    longitude: -118.144139
+    latitude: 34.149447
+  - name: "Stanley Mosk Courthouse"
+    code: CA-LOS-ANGELES-SUPERIOR-STANLEY-MOSK
+    jurisdiction_type: courthouse
+    parent: CA-LOS-ANGELES-SUPERIOR
+    address_lines:
+      - "111 North Hill Street"
+      - "Los Angeles, CA 90012"
+    longitude: -118.2472265
+    latitude: 34.0554728
+  - name: "San Luis Obispo County, California"
+    code: CA-SAN-LUIS-OBISPO
+    jurisdiction_type: county
+    parent: CA
+  - name: "Superior Court of California, County of San Luis Obispo"
+    code: CA-SAN-LUIS-OBISPO-SUPERIOR
+    jurisdiction_type: court
+    parent: CA-SAN-LUIS-OBISPO
+  - name: "San Luis Obispo Courthouse, Monterey Street"
+    code: CA-SAN-LUIS-OBISPO-SUPERIOR-MONTEREY-STREET
+    jurisdiction_type: courthouse
+    parent: CA-SAN-LUIS-OBISPO-SUPERIOR
+    address_lines:
+      - "1050 Monterey Street"
+      - "San Luis Obispo, CA 93408"
+    longitude: -120.660867
+    latitude: 35.2826528
+  - name: "Paso Robles Branch"
+    code: CA-SAN-LUIS-OBISPO-SUPERIOR-PASO-ROBLES
+    jurisdiction_type: courthouse
+    parent: CA-SAN-LUIS-OBISPO-SUPERIOR
+    address_lines:
+      - "901 Park Street"
+      - "Paso Robles, CA 93446"
+    longitude: -120.6902941
+    latitude: 35.6242575
+  - name: "Clark County, Nevada"
+    code: NV-CLARK
+    jurisdiction_type: county
+    parent: NV
+  - name: "Eighth Judicial District Court, Clark County, Nevada"
+    code: NV-CLARK-DISTRICT
+    jurisdiction_type: court
+    parent: NV-CLARK
+  - name: "Family Courts and Services Center"
+    code: NV-CLARK-DISTRICT-FAMILY
+    jurisdiction_type: courthouse
+    parent: NV-CLARK-DISTRICT
+    address_lines:
+      - "601 North Pecos Road"
+      - "Las Vegas, NV 89101"
+    longitude: -115.098343
+    latitude: 36.173611
+  - name: "Regional Justice Center"
+    code: NV-CLARK-DISTRICT-REGIONAL-JUSTICE
+    jurisdiction_type: courthouse
+    parent: NV-CLARK-DISTRICT
+    address_lines:
+      - "200 Lewis Avenue"
+      - "Las Vegas, NV 89101"
+    longitude: -115.146187
+    latitude: 36.16724
+  - name: "Nye County, Nevada"
+    code: NV-NYE
+    jurisdiction_type: county
+    parent: NV
+  - name: "Fifth Judicial District Court, Nye County, Nevada"
+    code: NV-NYE-DISTRICT
+    jurisdiction_type: court
+    parent: NV-NYE
+  - name: "Fifth Judicial District Court, Pahrump"
+    code: NV-NYE-DISTRICT-PAHRUMP
+    jurisdiction_type: courthouse
+    parent: NV-NYE-DISTRICT
+    address_lines:
+      - "1520 East Basin Avenue"
+      - "Pahrump, NV 89060"
+    longitude: -115.9862191
+    latitude: 36.2203785
+  - name: "Washoe County, Nevada"
+    code: NV-WASHOE
+    jurisdiction_type: county
+    parent: NV
+  - name: "Second Judicial District Court, Washoe County, Nevada"
+    code: NV-WASHOE-DISTRICT
+    jurisdiction_type: court
+    parent: NV-WASHOE
+  - name: "Second Judicial District Court Family Division, Reno"
+    code: NV-WASHOE-DISTRICT-FAMILY
+    jurisdiction_type: courthouse
+    parent: NV-WASHOE-DISTRICT
+    address_lines:
+      - "1 South Sierra Street"
+      - "Reno, NV 89501"
+    longitude: -119.8140344
+    latitude: 39.5238168
+  - name: "Justice Court of Reno Township, Washoe County, Nevada"
+    code: NV-WASHOE-RENO-JUSTICE
+    jurisdiction_type: court
+    parent: NV-WASHOE
+  - name: "Reno Justice Court"
+    code: NV-WASHOE-RENO-JUSTICE-SIERRA-STREET
+    jurisdiction_type: courthouse
+    parent: NV-WASHOE-RENO-JUSTICE
+    address_lines:
+      - "1 South Sierra Street"
+      - "Reno, NV 89501"
+    longitude: -119.8140344
+    latitude: 39.5238168
+  - name: "District of Delaware"
+    code: US-DE
+    jurisdiction_type: district
+    parent: US
+  - name: "United States Bankruptcy Court, District of Delaware"
+    code: US-DE-BANKRUPTCY
+    jurisdiction_type: court
+    parent: US-DE
+  - name: "United States Bankruptcy Court, Wilmington"
+    code: US-DE-BANKRUPTCY-WILMINGTON
+    jurisdiction_type: courthouse
+    parent: US-DE-BANKRUPTCY
+    address_lines:
+      - "824 North Market Street"
+      - "Wilmington, DE 19801"
+    longitude: -75.5486274
+    latitude: 39.7440832
+  - name: "Benton County, Washington"
+    code: WA-BENTON
+    jurisdiction_type: county
+    parent: WA
+  - name: "Superior Court of Washington, Benton County"
+    code: WA-BENTON-SUPERIOR
+    jurisdiction_type: court
+    parent: WA-BENTON
+  - name: "Benton County Justice Center"
+    code: WA-BENTON-SUPERIOR-JUSTICE-CENTER
+    jurisdiction_type: courthouse
+    parent: WA-BENTON-SUPERIOR
+    address_lines:
+      - "7122 West Okanogan Place"
+      - "Kennewick, WA 99336"
+    longitude: -119.2182278
+    latitude: 46.2229555
+  - name: "Clark County, Washington"
+    code: WA-CLARK
+    jurisdiction_type: county
+    parent: WA
+  - name: "Superior Court of Washington, Clark County"
+    code: WA-CLARK-SUPERIOR
+    jurisdiction_type: court
+    parent: WA-CLARK
+  - name: "Clark County Courthouse, Vancouver"
+    code: WA-CLARK-SUPERIOR-COURTHOUSE
+    jurisdiction_type: courthouse
+    parent: WA-CLARK-SUPERIOR
+    address_lines:
+      - "1200 Franklin Street"
+      - "Vancouver, WA 98660"
+    longitude: -122.6776329
+    latitude: 45.6303724
+  - name: "King County, Washington"
+    code: WA-KING
+    jurisdiction_type: county
+    parent: WA
+  - name: "Superior Court of Washington, King County"
+    code: WA-KING-SUPERIOR
+    jurisdiction_type: court
+    parent: WA-KING
+  - name: "Maleng Regional Justice Center"
+    code: WA-KING-SUPERIOR-KENT
+    jurisdiction_type: courthouse
+    parent: WA-KING-SUPERIOR
+    address_lines:
+      - "401 4th Avenue North"
+      - "Kent, WA 98032"
+    longitude: -122.2380173
+    latitude: 47.384813
+  - name: "Klickitat County, Washington"
+    code: WA-KLICKITAT
+    jurisdiction_type: county
+    parent: WA
+  - name: "Superior Court of Washington, Klickitat County"
+    code: WA-KLICKITAT-SUPERIOR
+    jurisdiction_type: court
+    parent: WA-KLICKITAT
+  - name: "Klickitat County Courthouse"
+    code: WA-KLICKITAT-SUPERIOR-COURTHOUSE
+    jurisdiction_type: courthouse
+    parent: WA-KLICKITAT-SUPERIOR
+    address_lines:
+      - "205 South Columbus Avenue"
+      - "Goldendale, WA 98620"
+    longitude: -120.8240051
+    latitude: 45.8210666

@@ -1,18 +1,41 @@
 ---
 title: "Jurisdiction"
 description: >-
-  A US state, federal jurisdiction, or foreign jurisdiction used to organize an Entity or issue a Credential, or Global
-  for a Template written for no single body of law.
+  A place whose law or courts govern something: a US state, a country, or Global, or a county, federal district, court,
+  or courthouse inside one.
 ---
 
-A US state, federal jurisdiction, or foreign jurisdiction that an [Entity](entity.md) can be organized under, or that a
-[Credential](credential.md) is issued by. Identified by short code (`NV`, `CA`, `US`, …).
+A place whose law or courts govern something, identified by short code (`NV`, `CA`, `US`, …). A state, a country, and
+`GLOBAL` stand alone and *govern*. Every other Jurisdiction sits inside one of them and names its parent:
 
-Code: `store::jurisdictions::Jurisdiction`, `store::jurisdictions::find_by_code`.
+| Type | Sits in |
+| --- | --- |
+| `county` | a state |
+| `district` | a country |
+| `court` | a state, a county, or a district |
+| `courthouse` | a court |
+
+A [Project](project.md) points at the narrowest Jurisdiction its venue supports, down to the courthouse. The state or
+country that Jurisdiction sits in decides the matter's trust account and default time zone. The matter page opens a map
+of the Jurisdiction, with a pin when it is a courthouse. A department and a judge belong to the [Matter
+Caption](matter-caption.md).
+
+An [Entity](entity.md) is organized under, and a [Credential](credential.md) is issued by, a Jurisdiction that governs;
+both refuse a narrower one. The law an engagement letter names is the Project's onboarding jurisdiction, a separate
+field.
 
 Every notation Template declares one in its `jurisdiction:` frontmatter; rule F110 refuses a Template without it. A
 Template written to work under any body of law declares `GLOBAL`, the one row of type `global`.
 
+Code: `store::jurisdictions::Jurisdiction`, `store::jurisdictions::find_by_code`, `store::jurisdictions::lineage`,
+`store::jurisdictions::governing`.
+
+- `navigator project jurisdiction list --within CA` lists the places inside a code, and
+  `navigator project jurisdiction set <code>` points a Project at one.
+- `/app/admin/jurisdictions` draws each state that holds narrower places as a tree. A matter's jurisdiction opens its
+  own branch of that tree with a map.
+- A seeded courthouse carries its address, its point, and an OpenStreetMap image in `server/public/maps/`, so opening
+  the map asks no outside service for anything.
 - Queries: [`store::jurisdictions`](../../store/src/jurisdictions.rs) Schema:
   [`store/postgres/schema.sql`](../../store/postgres/schema.sql) Seed:
   [`store/seeds/Jurisdiction.yaml`](../../store/seeds/Jurisdiction.yaml)

@@ -263,6 +263,7 @@ fn projects_help_lists_the_project_workspace_verbs() {
             "index",
             "invite",
             "invoice",
+            "jurisdiction",
             "labels",
             "lifecycle",
             "list",
