@@ -3493,7 +3493,6 @@ windows-result 0.4.1
 windows-strings 0.101.0
 windows-strings 0.4.2
 windows-strings 0.5.1
-windows-sys 0.101.0
 windows-sys 0.45.0
 windows-sys 0.52.0
 windows-sys 0.59.0
@@ -7921,7 +7920,7 @@ Apache License
    limitations under the License.
 
 ----------------------------------------------------------------------------------------
-ammonia 4.2.6
+ammonia 4.2.7
 anstyle 1.0.15
 anstyle-parse 1.0.1
 anstyle-query 1.1.6
@@ -9009,9 +9008,9 @@ syn 2.0.119
 syn 3.0.10
 thin-vec 0.2.21
 thiserror 1.0.69
-thiserror 2.0.21
+thiserror 2.0.24
 thiserror-impl 1.0.69
-thiserror-impl 2.0.21
+thiserror-impl 2.0.24
 typed-path 0.13.0
 typeid 1.0.3
 typetag 0.2.23
@@ -13543,7 +13542,7 @@ unicode-vo 0.1.0
 unicode-width 0.2.3
 unicode-xid 0.2.6
 url 2.5.9
-uuid 1.29.3
+uuid 1.30.0
 version_check 0.9.5
 wait-timeout 0.2.1
 wasi 0.11.1+wasi-snapshot-preview1
@@ -17889,10 +17888,10 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ----------------------------------------------------------------------------------------
 zstd 0.13.6
-zstd 0.14.5
+zstd 0.14.6
 zstd-safe 7.4.2
-zstd-safe 8.4.0
-zstd-sys 2.2.0+zstd.1.6.0
+zstd-safe 8.5.0
+zstd-sys 2.2.1+zstd.1.6.0
 
 BSD 3-Clause License
 
@@ -18892,7 +18891,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-uuid 1.29.3
+uuid 1.30.0
 
 Copyright (c) 2014 The Rust Project Developers
 Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon
@@ -19673,7 +19672,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-ammonia 4.2.6
+ammonia 4.2.7
 
 Copyright (c) 2015-2022 The ammonia Developers
 
@@ -27339,7 +27338,6 @@ windows-result 0.4.1
 windows-strings 0.101.0
 windows-strings 0.4.2
 windows-strings 0.5.1
-windows-sys 0.101.0
 windows-sys 0.45.0
 windows-sys 0.52.0
 windows-sys 0.59.0
@@ -31149,9 +31147,9 @@ syn 3.0.10
 system-deps 6.2.2
 thin-vec 0.2.21
 thiserror 1.0.69
-thiserror 2.0.21
+thiserror 2.0.24
 thiserror-impl 1.0.69
-thiserror-impl 2.0.21
+thiserror-impl 2.0.24
 typed-builder 0.20.1
 typed-builder 0.23.2
 typed-builder-macro 0.20.1
@@ -32034,7 +32032,7 @@ SOFTWARE.
 spin 0.10.1
 spin 0.12.3
 spin 0.9.9
-zip 9.10.0
+zip 9.10.1
 
 The MIT License (MIT)
 
@@ -33559,7 +33557,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-zstd-sys 2.2.0+zstd.1.6.0
+zstd-sys 2.2.1+zstd.1.6.0
 
 The auto-generated bindings are under the 3-clause BSD license:
 
@@ -33595,7 +33593,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ----------------------------------------------------------------------------------------
-zstd-sys 2.2.0+zstd.1.6.0
+zstd-sys 2.2.1+zstd.1.6.0
 
 The decoders for legacy formats, in zstd/lib/legacy/, include code under the
 2-clause BSD license:
@@ -34388,6 +34386,7 @@ typst-svg 0.15.1  —  Apache-2.0
 typst-syntax 0.15.1  —  Apache-2.0
 typst-timing 0.15.1  —  Apache-2.0
 typst-utils 0.15.1  —  Apache-2.0
+uuid-rng-internal 1.30.0  —  Apache-2.0 OR MIT
 valuable 0.1.1  —  MIT
 verus_builtin 0.0.0-2026-09-06-0133  —  MIT
 verus_builtin_macros 0.0.0-2026-09-06-0133  —  MIT
