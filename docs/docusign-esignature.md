@@ -629,7 +629,7 @@ project:
   esignature_retainer:
     provider: docusign
     envelope_id: 04546078-2964-4ceb-bc04-58cb6dfba2a3
-    signed_document: onboarding/engagement-letter_signed.pdf
+    signed_document: Engagement/engagement-letter_signed.pdf
 ```
 
 Run `navigator project reconcile-retainer` from the checkout to audit the declaration. You can also pass one or more

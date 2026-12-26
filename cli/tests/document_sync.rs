@@ -545,15 +545,9 @@ fn committed_pointer(
 /// Whether `slug` keeps its bytes at `documents/<slug>`: a sibling folder
 /// beside the matter folders (LAW-189).
 fn is_sibling(slug: &str) -> bool {
-    [
-        "onboarding/",
-        "offboarding/",
-        "invoices/",
-        "cases/",
-        "rules/",
-    ]
-    .iter()
-    .any(|folder| slug.starts_with(folder))
+    ["invoices/", "cases/", "rules/"]
+        .iter()
+        .any(|folder| slug.starts_with(folder))
 }
 
 /// Where `pointer` (a JSON pointer) keeps the bytes of `slug`, below the

@@ -492,6 +492,7 @@ literally and the columns disappear.
 | `Y026` | Error | Each `pages[].draft` resolves to a tracked regular file under `drafts/` or `templates/`. | No |
 | `Y028` | Error | A root `LICENSE*`, `COPYING*`, or `UNLICENSE*` file is deleted. | No |
 | `Y029` | Error | A DocuSign retainer declaration needs an envelope ID and a signed PDF slug. | No |
+| `Y030` | Error | Engagement letters sit in `Engagement/`; the manifest names them. An unnamed one warns. | No |
 
 `Y024` runs inside the Project-repository check over every file `git ls-files` tracks or would stage. A file is admitted
 when its name ends in `.md`, `.yml`, or `.yaml`, and is not a package-manager file that happens to be YAML

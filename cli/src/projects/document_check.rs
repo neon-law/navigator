@@ -1803,6 +1803,7 @@ pub fn check_documents_root(documents: &Path) -> Result<Vec<CheckFailure>> {
             if entry.depth() == 1 && !entry.file_name().to_string_lossy().starts_with('.') {
                 let name = relative.display().to_string();
                 if !crate::document_layout::is_sibling(relative)
+                    && !model::document_pointers::ENGAGEMENT_KINDS.contains(&name.as_str())
                     && relative.to_str() != Some(crate::document_layout::MAIL_DIRECTORY)
                 {
                     if let Err(error) = model::document_pointers::Folder::parse(&name) {

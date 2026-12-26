@@ -18,8 +18,8 @@ Code: `model::document_pointers::MatterFolder`, `model::document_pointers::Matte
 - A new file's [Document Identity](document-identity.md) keeps its path below `documents/`.
 - Without `folder:`, the folder follows from `kind`: `exhibit` → Client Production, `letter` → Correspondence (Served),
   `pleading`/`filing`/`order` → [Docket Filings](docket-filings.md), `memo` → Research, `motion` → Motions,
-  `stipulation` → Stipulations, `transcript` → Client Calls (each `(Work Product)`), `onboarding` → Engagement,
-  `receipt` → Costs, all else → Work Product.
+  `stipulation` → Stipulations, `transcript` → Client Calls (each `(Work Product)`), `onboarding` and `offboarding` →
+  Engagement, `receipt` → Costs, all else → Work Product.
 - A Pointer's `checkout_path:` names the complete placement below `documents/`, prefix included; moving a provider file
   changes placement, not its slug. Client Submissions is an intake channel, not a Matter Folder: its files land under
   Client Production with their subpaths.

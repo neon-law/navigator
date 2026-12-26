@@ -132,6 +132,27 @@ With `project set`, an explicit `--private-slack-channel` URL updates the live P
 the channel ID. `--dry-run` names both writes without performing either. `not provisioned` changes only the manifest; it
 does not clear a live channel.
 
+### The engagement and offboarding letters
+
+`project.engagement` names the committed Pointer of the letter that opens the engagement. `project.offboarding` names
+the letter that closes it, and an open matter leaves it out:
+
+```yaml
+project:
+  engagement: blobs/Engagement/2026.12.04_engagement-letter_signed.pdf.yaml
+  offboarding: blobs/Engagement/2026.12.20_closing-letter_signed.pdf.yaml
+```
+
+Rule `Y030` requires each path to be a committed Pointer of `kind: onboarding` or `kind: offboarding`, and never a
+completion certificate. It warns when a signed engagement letter or a closing letter is committed and the manifest does
+not name it. When `project.esignature_retainer` is also declared, both must name the same letter.
+
+Every document of either kind keeps its bytes in `documents/Engagement/`, and `Y030` refuses a Pointer that places one
+elsewhere. An earlier Pointer under `blobs/onboarding/` or `blobs/offboarding/` keeps its path and Document Identity;
+`project sync` moves its bytes into `documents/Engagement/`. An imported document with a `checkout_path:` keeps the
+place its provider gave it. A new file dropped into `documents/Engagement/` files as `onboarding`, or as `offboarding`
+when its name says closing letter, offboarding, or disengagement.
+
 ## Document staging and pointers
 
 Two root-level folders carry a Project's documents, alongside the chosen blueprint directory and never inside any
@@ -157,7 +178,7 @@ The standard folders below are a starting point for a litigation matter, not a r
 | `documents/Client Production/` | What the client supplied | `exhibit` |
 | `documents/Correspondence (Served)/` | Letters served or received, including paper mail | `letter` |
 | `documents/Docket Filings/` | Court papers and docket ingest | `pleading`, `filing`, `order` |
-| `documents/Engagement/` | Engagement letters | `onboarding` |
+| `documents/Engagement/` | Letters that open and close the engagement | `onboarding`, `offboarding` |
 | `documents/Work Product/` | Drafts, research, and other work | default |
 
 The seven default subfolders of `Work Product` have the `(Work Product)` suffix. Established checkouts keep their local
@@ -167,13 +188,13 @@ recorded folder and Document Identity.
 New slugs keep the path below `documents/`. For example, `documents/Docket Filings/DKT 0004 - Notice.pdf` gets
 `blobs/Docket Filings/DKT 0004 - Notice.pdf.yaml`. A Pointer's optional `folder:` can name a Matter Folder, including a
 complete nested folder path, when the `kind` does not. Existing pointers with rootless slugs still map to their recorded
-folder. The sibling folders `onboarding/`, `offboarding/`, `invoices/`, `cases/`, and `rules/` retain their path and
-naming rules. Bytes a checkout pulled down before the matter folders move into their folder on the next `project sync`,
-or with the offline `navigator project repository migrate-documents`; no pointer is rewritten, so every `sha256` and
-asset id is unchanged. A checkout still holding the bare `Discovery/` folder of the five-folder tree refiles with the
-offline `navigator project repository migrate-folders` (LAW-215): its `Discovery` pointers are rewritten onto `Discovery
-(Served)`, their bytes move beside them, and every asset id and checksum is unchanged. Drop a local file into a matter
-folder and run:
+folder. The sibling folders `invoices/`, `cases/`, and `rules/` retain their path and naming rules. Bytes a checkout
+pulled down before the matter folders move into their folder on the next `project sync`, or with the offline
+`navigator project repository migrate-documents`; no pointer is rewritten, so every `sha256` and asset id is unchanged.
+A checkout still holding the bare `Discovery/` folder of the five-folder tree refiles with the offline
+`navigator project repository migrate-folders` (LAW-215): its `Discovery` pointers are rewritten onto
+`Discovery (Served)`, their bytes move beside them, and every asset id and checksum is unchanged. Drop a local file into
+a matter folder and run:
 
 ```bash
 navigator project sync

@@ -47,6 +47,9 @@ const SECTION_DATA_CODE: &str = "Y023";
 const TRACKED_FILE_CODE: &str = "Y024";
 /// `Y028` refuses a root licence file in a Project repository.
 const LICENCE_FILE_CODE: &str = "Y028";
+/// `Y030` holds engagement letters to `Engagement/` and the manifest to naming
+/// them, in `cli/src/projects/manifest.rs`.
+const ENGAGEMENT_CODE: &str = "Y030";
 /// `F001` is the formatting pass's code: under `--ci` the gate withholds a fix
 /// it would otherwise have written, and reports the file instead.
 const UNFORMATTED_CODE: &str = "F001";
@@ -97,6 +100,7 @@ fn all_shipped_codes() -> BTreeSet<&'static str> {
     codes.insert(SECTION_DATA_CODE);
     codes.insert(TRACKED_FILE_CODE);
     codes.insert(LICENCE_FILE_CODE);
+    codes.insert(ENGAGEMENT_CODE);
     codes.insert(UNFORMATTED_CODE);
     codes.insert(PUBLIC_SNAPSHOT_CODE);
     codes.insert(cli::pii_audit::CODE);
@@ -124,6 +128,6 @@ fn every_shipped_code_has_an_entry_in_the_gate_docs() {
 /// Pin the exhaustive count so a rule addition or removal is a visible diff here, not a silent
 /// change to how many codes the doc is supposed to cover.
 #[test]
-fn the_shipped_code_count_is_one_hundred_and_thirty_four() {
-    assert_eq!(all_shipped_codes().len(), 134);
+fn the_shipped_code_count_is_one_hundred_and_thirty_five() {
+    assert_eq!(all_shipped_codes().len(), 135);
 }

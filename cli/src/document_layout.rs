@@ -664,7 +664,7 @@ mod tests {
 
     #[test]
     fn a_sibling_folder_keeps_its_bytes_at_the_slug() {
-        let slug = Path::new("onboarding/letter_signed.pdf");
+        let slug = Path::new("invoices/INV-1.pdf");
         assert_eq!(
             bytes_relative(slug, &MatterFolder::WorkProduct.into()),
             slug
@@ -1195,11 +1195,37 @@ mod tests {
         assert!(display(Path::new("elsewhere"), Path::new(unnamed)).starts_with("a/"));
     }
 
+    /// Bytes an earlier checkout kept at `documents/onboarding/` move into
+    /// `documents/Engagement/`; the pointer keeps its path and its text.
+    #[test]
+    fn relocation_moves_engagement_letters_into_the_engagement_folder() {
+        for kind in model::document_pointers::ENGAGEMENT_KINDS {
+            let root = tempfile::tempdir().unwrap();
+            let slug = format!("{kind}/letter_signed.pdf");
+            let blob = root.path().join(format!("blobs/{slug}.yaml"));
+            std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+            let yaml = migration_pointer().replace("kind: exhibit", &format!("kind: {kind}"));
+            assert!(yaml.contains(&format!("kind: {kind}")));
+            std::fs::write(&blob, &yaml).unwrap();
+            let bytes = root.path().join("documents").join(&slug);
+            std::fs::create_dir_all(bytes.parent().unwrap()).unwrap();
+            std::fs::write(&bytes, b"bytes").unwrap();
+
+            let relocation = relocate_bytes(root.path(), false).unwrap();
+
+            assert_eq!(relocation.moves.len(), 1);
+            let moved = root.path().join("documents/Engagement").join(&slug);
+            assert_eq!(std::fs::read(moved).unwrap(), b"bytes");
+            assert!(!root.path().join("documents").join(kind).exists());
+            assert_eq!(std::fs::read_to_string(&blob).unwrap(), yaml);
+        }
+    }
+
     /// A pointer filed beside the Project's own documents, and bytes that
     /// already sit where their pointer places them, are left alone.
     #[test]
     fn migration_leaves_sibling_and_already_placed_bytes_alone() {
-        let root = checkout_with_pointer("onboarding/letter_signed.pdf", None);
+        let root = checkout_with_pointer("invoices/INV-1.pdf", None);
         let own = root.path().join("blobs/evidence/photo.pdf.yaml");
         std::fs::create_dir_all(own.parent().unwrap()).unwrap();
         std::fs::write(&own, migration_pointer()).unwrap();
@@ -1214,7 +1240,7 @@ mod tests {
         migrate_folder_tree(root.path(), false).unwrap();
         assert_eq!(std::fs::read(&photo).unwrap(), b"bytes");
         let live = [
-            ("onboarding/letter_signed.pdf".into(), "exhibit".to_string()),
+            ("invoices/INV-1.pdf".into(), "exhibit".to_string()),
             ("evidence/photo.pdf".into(), "exhibit".to_string()),
         ];
         let moved = relocate_unpointed(root.path(), &live, &|_| false).unwrap();
