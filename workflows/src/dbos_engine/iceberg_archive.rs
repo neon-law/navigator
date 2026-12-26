@@ -631,6 +631,7 @@ mod tests {
     #[tokio::test]
     async fn a_schedule_tries_refused_starts_again_and_posts_a_generation_once() {
         store::test_support::with_postgres(async {
+            const QUEUE_UNAVAILABLE: &str = "Iceberg Slack delivery queue is unavailable";
             let bot = crate::CapturingSlackBot::new();
             let mut context = context(Arc::new(bot.clone())).await;
             context.tick = Duration::from_millis(5);
@@ -640,10 +641,10 @@ mod tests {
             let logs = crate::test_logs::capture();
             let stop = CancellationToken::new();
             let running = register(&runtime, context).unwrap()(stop.clone());
-            let logged = |line: &'static str| {
+            let logged = |line: &'static str, minimum: usize| {
                 let logs = &logs;
                 async move {
-                    while !logs.text().contains(line) {
+                    while logs.text().matches(line).count() < minimum {
                         tokio::time::sleep(Duration::from_millis(5)).await;
                     }
                 }
@@ -655,20 +656,36 @@ mod tests {
                     .count()
             };
             tokio::time::timeout(Duration::from_secs(60), async {
-                logged("Iceberg freshness check admission failed").await;
-                logged("Iceberg capture workflow admission failed").await;
-                logged("Iceberg Slack workflow admission failed").await;
+                logged("Iceberg freshness check admission failed", 1).await;
+                logged("Iceberg capture workflow admission failed", 1).await;
+                logged("Iceberg Slack workflow admission failed", 1).await;
                 store::test_support::hide_table(&pg, QUEUE_TABLE).await;
-                logged("Iceberg Slack delivery queue is unavailable").await;
+                logged(QUEUE_UNAVAILABLE, 1).await;
                 store::test_support::restore_table(&pg, QUEUE_TABLE).await;
                 runtime.launch().await.unwrap();
-                while posted() == 0 {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
+
+                let notice = format!("{NOTICE_WORKFLOW}:staging:{generation}");
+                crate::dbos_engine::schedule_loop_tests::started(&runtime, &notice).await;
+                runtime
+                    .retrieve_workflow::<(), ArchiveError>(&notice)
+                    .unwrap()
+                    .result()
+                    .await
+                    .unwrap();
+                for workflow in [FRESHNESS_WORKFLOW, CAPTURE_WORKFLOW] {
+                    let filter = dbos::sysdb::types::WorkflowFilter {
+                        names: vec![workflow],
+                        limit: Some(1),
+                        ..Default::default()
+                    };
+                    assert!(!runtime.list_workflows(&filter).await.unwrap().is_empty());
                 }
+                let before = logs.text().matches(QUEUE_UNAVAILABLE).count();
+                pg.pool().close().await;
+                logged(QUEUE_UNAVAILABLE, before + 2).await;
             })
             .await
             .unwrap();
-            tokio::time::sleep(Duration::from_millis(100)).await;
             stop.cancel();
             running.await.unwrap();
             runtime.shutdown().await;
