@@ -678,6 +678,14 @@ erDiagram
         datetime last_connect_notice_at
         datetime last_connect_received_at
     }
+    docusign_contact {
+        string contact_id
+        string docusign_account_id
+        uuid firm_id
+        datetime inserted_at
+        uuid person_id
+        datetime updated_at
+    }
     drive_export_item {
         uuid asset_id
         string drive_id
@@ -3027,6 +3035,8 @@ erDiagram
     firm }o--|| docusign_completion : references
     project }o--|| docusign_completion : references
     firm }o--|| docusign_completion_cursor : references
+    firm }o--|| docusign_contact : references
+    person }o--|| docusign_contact : references
     project }o--|| drive_export_item : references
     project }o--|| drive_export_purge : references
     project }o--|| drive_export_run : references

@@ -6175,6 +6175,29 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/firms/{id}/docusign/contacts": {
+          "post": {
+            "operationId": "syncFirmDocuSignContacts",
+            "summary": "Sync a Firm's open-Project Persons into its DocuSign address book",
+            "description": "One-way reconciliation from Navigator to the Firm's DocuSign Contacts API. Sets the Person's primary email first as preferred and appends person_mailbox aliases. When dry_run is true, returns the planned changes without writing.",
+            "tags": ["Firms"],
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": {
+              "type": "object",
+              "properties": {
+                "dry_run": { "type": "boolean", "default": false }
+              }
+            } } } },
+            "responses": {
+              "200": { "description": "Sync report with counts and per-Person changes" },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Interactive administrator session required" },
+              "404": { "description": "Firm unavailable to this caller" },
+              "409": { "description": "The DocuSign account is shared by multiple Firms" },
+              "503": { "description": "DocuSign connection or Contacts API unavailable" }
+            }
+          }
+        },
         "/app/api/envelopes/{envelope_id}": {
           "get": {
             "summary": "Read an envelope from the caller's Firm DocuSign account by ID",

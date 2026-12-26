@@ -3054,6 +3054,275 @@ impl SignatureProvider for DocuSignSignatureProvider {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DocuSignContactErrorDetails {
+    #[serde(default)]
+    error_code: String,
+    #[serde(default)]
+    message: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DocuSignContactItem {
+    #[serde(default)]
+    contact_id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    emails: Vec<String>,
+    #[serde(default)]
+    error_details: Option<DocuSignContactErrorDetails>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DocuSignContactListResponse {
+    #[serde(default)]
+    contacts: Vec<DocuSignContactItem>,
+    #[serde(default)]
+    next_uri: String,
+}
+
+fn validate_contact_item(
+    item: &DocuSignContactItem,
+    require_id: bool,
+) -> Result<(), store::docusign_contacts::DocuSignContactsError> {
+    use store::docusign_contacts::DocuSignContactsError;
+    if let Some(err) = &item.error_details {
+        let code = err.error_code.trim();
+        let message = err.message.trim();
+        if (!code.is_empty() && !code.eq_ignore_ascii_case("SUCCESS"))
+            || (code.is_empty() && !message.is_empty())
+        {
+            return Err(DocuSignContactsError::Provider(format!(
+                "docusign contact error {code}: {message}"
+            )));
+        }
+    }
+    if require_id && item.contact_id.trim().is_empty() {
+        return Err(DocuSignContactsError::Provider(
+            "docusign contact response omitted contactId".into(),
+        ));
+    }
+    Ok(())
+}
+
+impl From<DocuSignContactItem> for store::docusign_contacts::DocuSignContact {
+    fn from(item: DocuSignContactItem) -> Self {
+        Self {
+            contact_id: item.contact_id,
+            name: item.name,
+            emails: item.emails,
+        }
+    }
+}
+
+#[async_trait]
+impl store::docusign_contacts::DocuSignAddressBook for DocuSignSignatureProvider {
+    async fn list_contacts(
+        &self,
+    ) -> Result<
+        Vec<store::docusign_contacts::DocuSignContact>,
+        store::docusign_contacts::DocuSignContactsError,
+    > {
+        use std::collections::BTreeSet;
+        use store::docusign_contacts::DocuSignContactsError;
+
+        let path = format!("v2.1/accounts/{}/contacts", self.account_id);
+        let mut url = self
+            .request_url(&path)
+            .map_err(|e| DocuSignContactsError::Provider(e.to_string()))?;
+        let first_page_path = url.path().to_owned();
+        let token = self
+            .bearer_token()
+            .await
+            .map_err(|e| DocuSignContactsError::Provider(e.to_string()))?;
+
+        let mut contacts = Vec::new();
+        let mut seen = BTreeSet::new();
+        for _ in 0..100 {
+            if !seen.insert(url.as_str().to_owned()) {
+                return Err(DocuSignContactsError::Provider(
+                    "docusign contacts pagination stalled".into(),
+                ));
+            }
+            let response = self
+                .http
+                .get(url.clone())
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|e| DocuSignContactsError::Provider(e.to_string()))?;
+            if !response.status().is_success() {
+                let status = response.status();
+                let body = response.text().await.unwrap_or_default();
+                return Err(DocuSignContactsError::Provider(format!(
+                    "list contacts HTTP {status}: {body}"
+                )));
+            }
+            let payload: DocuSignContactListResponse = response
+                .json()
+                .await
+                .map_err(|e| DocuSignContactsError::Provider(e.to_string()))?;
+            for item in payload.contacts {
+                validate_contact_item(&item, false)?;
+                contacts.push(item.into());
+            }
+            let next_uri = payload.next_uri.trim();
+            if next_uri.is_empty() {
+                return Ok(contacts);
+            }
+            let next = url.join(next_uri).map_err(|_| {
+                DocuSignContactsError::Provider("invalid docusign contacts pagination link".into())
+            })?;
+            if next.origin() != url.origin() || next.path() != first_page_path || next == url {
+                return Err(DocuSignContactsError::Provider(
+                    "invalid docusign contacts pagination link".into(),
+                ));
+            }
+            url = next;
+        }
+        Err(DocuSignContactsError::Provider(
+            "docusign contacts listing exceeded page limit".into(),
+        ))
+    }
+
+    async fn create_contact(
+        &self,
+        name: &str,
+        emails: &[String],
+    ) -> Result<
+        store::docusign_contacts::DocuSignContact,
+        store::docusign_contacts::DocuSignContactsError,
+    > {
+        use store::docusign_contacts::DocuSignContactsError;
+        let path = format!("v2.1/accounts/{}/contacts", self.account_id);
+        let url = self
+            .request_url(&path)
+            .map_err(|e| DocuSignContactsError::Provider(e.to_string()))?;
+        let token = self
+            .bearer_token()
+            .await
+            .map_err(|e| DocuSignContactsError::Provider(e.to_string()))?;
+        let response = self
+            .http
+            .post(url)
+            .bearer_auth(token)
+            .json(&serde_json::json!({
+                "contactList": [{
+                    "name": name,
+                    "emails": emails,
+                }]
+            }))
+            .send()
+            .await
+            .map_err(|e| DocuSignContactsError::Provider(e.to_string()))?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            return Err(DocuSignContactsError::Provider(format!(
+                "create contact HTTP {status}: {body}"
+            )));
+        }
+        let payload: DocuSignContactListResponse = response
+            .json()
+            .await
+            .map_err(|e| DocuSignContactsError::Provider(e.to_string()))?;
+        let item = payload.contacts.into_iter().next().ok_or_else(|| {
+            DocuSignContactsError::Provider("create contact returned empty list".into())
+        })?;
+        validate_contact_item(&item, true)?;
+        Ok(item.into())
+    }
+
+    async fn update_contact(
+        &self,
+        contact_id: &str,
+        name: &str,
+        emails: &[String],
+    ) -> Result<
+        store::docusign_contacts::DocuSignContact,
+        store::docusign_contacts::DocuSignContactsError,
+    > {
+        use store::docusign_contacts::DocuSignContactsError;
+        let path = format!("v2.1/accounts/{}/contacts", self.account_id);
+        let url = self
+            .request_url(&path)
+            .map_err(|e| DocuSignContactsError::Provider(e.to_string()))?;
+        let token = self
+            .bearer_token()
+            .await
+            .map_err(|e| DocuSignContactsError::Provider(e.to_string()))?;
+        let response = self
+            .http
+            .put(url)
+            .bearer_auth(token)
+            .json(&serde_json::json!({
+                "contactList": [{
+                    "contactId": contact_id,
+                    "name": name,
+                    "emails": emails,
+                }]
+            }))
+            .send()
+            .await
+            .map_err(|e| DocuSignContactsError::Provider(e.to_string()))?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            return Err(DocuSignContactsError::Provider(format!(
+                "update contact HTTP {status}: {body}"
+            )));
+        }
+        let payload: DocuSignContactListResponse = response
+            .json()
+            .await
+            .map_err(|e| DocuSignContactsError::Provider(e.to_string()))?;
+        if let Some(item) = payload.contacts.into_iter().next() {
+            validate_contact_item(&item, true)?;
+            Ok(item.into())
+        } else {
+            Ok(store::docusign_contacts::DocuSignContact {
+                contact_id: contact_id.to_owned(),
+                name: name.to_owned(),
+                emails: emails.to_vec(),
+            })
+        }
+    }
+
+    async fn delete_contact(
+        &self,
+        contact_id: &str,
+    ) -> Result<(), store::docusign_contacts::DocuSignContactsError> {
+        use store::docusign_contacts::DocuSignContactsError;
+        let path = format!("v2.1/accounts/{}/contacts/{contact_id}", self.account_id);
+        let url = self
+            .request_url(&path)
+            .map_err(|e| DocuSignContactsError::Provider(e.to_string()))?;
+        let token = self
+            .bearer_token()
+            .await
+            .map_err(|e| DocuSignContactsError::Provider(e.to_string()))?;
+        let response = self
+            .http
+            .delete(url)
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|e| DocuSignContactsError::Provider(e.to_string()))?;
+        if !response.status().is_success() && response.status() != reqwest::StatusCode::NOT_FOUND {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            return Err(DocuSignContactsError::Provider(format!(
+                "delete contact HTTP {status}: {body}"
+            )));
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -5108,5 +5377,210 @@ mod tests {
             !documents.signed_pdf.is_empty() && !documents.certificate_pdf.is_empty(),
             "the loop recovers the real bytes, not just a status"
         );
+    }
+
+    #[tokio::test]
+    async fn docusign_address_book_paginates_across_two_pages() {
+        use store::docusign_contacts::DocuSignAddressBook;
+        use wiremock::{
+            matchers::{method, path, query_param, query_param_is_missing},
+            Mock, MockServer, ResponseTemplate,
+        };
+        let server = MockServer::start().await;
+        let provider = docusign(server.uri());
+        let contacts_path = format!("/v2.1/accounts/{}/contacts", provider.account_id());
+
+        Mock::given(method("GET"))
+            .and(path(&contacts_path))
+            .and(query_param_is_missing("start_position"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "contacts": [{
+                    "contactId": "ds-1",
+                    "name": "Synthetic Page One",
+                    "emails": ["page1@example.test"]
+                }],
+                "endPosition": "0",
+                "totalSetSize": "2",
+                "nextUri": format!("{contacts_path}?start_position=1")
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path(&contacts_path))
+            .and(query_param("start_position", "1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "contacts": [{
+                    "contactId": "ds-page2",
+                    "name": "Synthetic Page Two",
+                    "emails": ["page2@example.test"]
+                }],
+                "endPosition": "1",
+                "totalSetSize": "2",
+                "nextUri": ""
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let listed = provider.list_contacts().await.unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].contact_id, "ds-1");
+        assert_eq!(listed[1].contact_id, "ds-page2");
+    }
+
+    #[tokio::test]
+    async fn docusign_address_book_creates_updates_and_deletes_contacts() {
+        use store::docusign_contacts::DocuSignAddressBook;
+        use wiremock::{
+            matchers::{body_json, method, path},
+            Mock, MockServer, ResponseTemplate,
+        };
+        let server = MockServer::start().await;
+        let provider = docusign(server.uri());
+        let contacts_path = format!("/v2.1/accounts/{}/contacts", provider.account_id());
+
+        Mock::given(method("POST"))
+            .and(path(&contacts_path))
+            .and(body_json(serde_json::json!({
+                "contactList": [{
+                    "name": "Synthetic Signer",
+                    "emails": ["primary@example.test", "alt@example.test"]
+                }]
+            })))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                "contacts": [{
+                    "contactId": "ds-2",
+                    "name": "Synthetic Signer",
+                    "emails": ["primary@example.test", "alt@example.test"]
+                }]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("PUT"))
+            .and(path(&contacts_path))
+            .and(body_json(serde_json::json!({
+                "contactList": [{
+                    "contactId": "ds-2",
+                    "name": "Renamed Signer",
+                    "emails": ["primary@example.test"]
+                }]
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "contacts": [{
+                    "contactId": "ds-2",
+                    "name": "Renamed Signer",
+                    "emails": ["primary@example.test"]
+                }]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("DELETE"))
+            .and(path(format!("{contacts_path}/ds-2")))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let created = provider
+            .create_contact(
+                "Synthetic Signer",
+                &[
+                    "primary@example.test".to_string(),
+                    "alt@example.test".to_string(),
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(created.contact_id, "ds-2");
+
+        let updated = provider
+            .update_contact(
+                "ds-2",
+                "Renamed Signer",
+                &["primary@example.test".to_string()],
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.name, "Renamed Signer");
+
+        provider.delete_contact("ds-2").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn docusign_address_book_rejects_per_item_errors_empty_ids_and_bad_pagination() {
+        use store::docusign_contacts::DocuSignAddressBook;
+        use wiremock::{
+            matchers::{method, path},
+            Mock, MockServer, ResponseTemplate,
+        };
+        let server = MockServer::start().await;
+        let provider = docusign(server.uri());
+        let account = provider.account_id();
+        let contacts_path = format!("/v2.1/accounts/{account}/contacts");
+
+        // Off-host nextUri is refused without forwarding the bearer token.
+        Mock::given(method("GET"))
+            .and(path(&contacts_path))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "contacts": [],
+                "nextUri": "https://evil.example.test/v2.1/accounts/other/contacts"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let err = provider.list_contacts().await.unwrap_err();
+        assert!(err.to_string().contains("pagination"));
+
+        // Per-item errorDetails inside a 201 create response is treated as a provider failure.
+        let server_err = MockServer::start().await;
+        let provider_err = docusign(server_err.uri());
+        Mock::given(method("POST"))
+            .and(path(&contacts_path))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                "contacts": [{
+                    "contactId": "ds-bad",
+                    "name": "Bad",
+                    "emails": ["bad@example.test"],
+                    "errorDetails": {
+                        "errorCode": "INVALID_EMAIL_ADDRESS",
+                        "message": "Email address is invalid"
+                    }
+                }]
+            })))
+            .expect(1)
+            .mount(&server_err)
+            .await;
+        let item_err = provider_err
+            .create_contact("Bad", &["bad@example.test".to_string()])
+            .await
+            .unwrap_err();
+        assert!(item_err.to_string().contains("INVALID_EMAIL_ADDRESS"));
+
+        // Empty contactId on create is rejected.
+        let server_empty = MockServer::start().await;
+        let provider_empty = docusign(server_empty.uri());
+        Mock::given(method("POST"))
+            .and(path(&contacts_path))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                "contacts": [{
+                    "contactId": "",
+                    "name": "Empty",
+                    "emails": ["empty@example.test"]
+                }]
+            })))
+            .expect(1)
+            .mount(&server_empty)
+            .await;
+        let empty_err = provider_empty
+            .create_contact("Empty", &["empty@example.test".to_string()])
+            .await
+            .unwrap_err();
+        assert!(empty_err.to_string().contains("contactId"));
     }
 }

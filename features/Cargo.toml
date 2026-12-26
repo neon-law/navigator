@@ -71,5 +71,9 @@ harness = false
 name = "nonprofit_workflow_shapes"
 harness = false
 
+[[test]]
+name = "docusign_contacts"
+harness = false
+
 [lints]
 workspace = true
