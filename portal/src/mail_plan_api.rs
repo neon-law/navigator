@@ -74,8 +74,14 @@ async fn load_client_page_facts(
     project.client_page_available =
         crate::project_portal_api::client_can_open(db, person.id, person.role, project.project_id)
             .await?;
+    if !project.client_page_available {
+        project.signed_letter_visible = false;
+        project.signed_letter_name = None;
+        project.visible_documents.clear();
+        return Ok(());
+    }
     // A letter signed through a Notation shows on the client page without a filed document.
-    if project.client_page_available && !project.signed_letter_visible {
+    if !project.signed_letter_visible {
         project.signed_letter_visible =
             webapp::portal_project_detail::client_signed_engagement_visible(
                 db,

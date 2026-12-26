@@ -609,6 +609,9 @@ async fn check_ready_row(world: &mut MailPlanWorld) {
         row.portal_link.as_deref(),
         Some(format!("https://www.neonlaw.com/portal/projects/{code}").as_str())
     );
+    let blocked = &row_by_code(plan, &world.code("no-access")).facts;
+    assert!(!blocked.signed_letter_visible);
+    assert!(blocked.signed_letter_name.is_none() && blocked.visible_documents.is_empty());
     let notation_row = row_by_code(plan, &world.code("notation-letter"));
     assert_eq!(notation_row.readiness, ClientEmailReadiness::Ready);
     assert!(notation_row.facts.signed_letter_visible);
@@ -634,7 +637,10 @@ async fn check_hold_reasons(world: &mut MailPlanWorld) {
         ("no-dri", vec![ClientEmailHoldReason::NoClientDri]),
         (
             "no-access",
-            vec![ClientEmailHoldReason::ClientPageUnavailable],
+            vec![
+                ClientEmailHoldReason::ClientPageUnavailable,
+                ClientEmailHoldReason::NoSignedLetterVisible,
+            ],
         ),
         (
             "no-letter",
