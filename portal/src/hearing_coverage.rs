@@ -1179,7 +1179,19 @@ mod tests {
         assert_eq!(private.project, "synthetic-matter");
         let open = court_event(&synthetic_event("Jury trial", None)).unwrap();
         assert_eq!(open.title, "Jury trial");
-        assert!(court_event(&synthetic_event("Client lunch", None)).is_none());
+        assert_eq!(open.deadline_id, None);
+        for other in ["Client lunch", "Hearing preparation"] {
+            assert!(court_event(&synthetic_event(other, None)).is_none());
+        }
+        let deadline = Uuid::from_u128(3);
+        let mirror = serde_json::from_value(serde_json::json!({
+            "id": "synthetic-mirror", "summary": "Mirrored hearing",
+            "start": {"dateTime": "2030-07-16T17:00:00Z"},
+            "end": {"dateTime": "2030-07-16T17:45:00Z"},
+            "extendedProperties": {"private": {store::deadline_calendar::DEADLINE_ID_KEY: deadline}},
+        }))
+        .unwrap();
+        assert_eq!(court_event(&mirror).unwrap().deadline_id, Some(deadline));
         assert!(matches!(db_error("synthetic"), ApiError::Db(message) if message == "synthetic"));
     }
 

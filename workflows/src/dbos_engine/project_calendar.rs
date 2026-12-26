@@ -30,6 +30,16 @@ enum Targets {
     Firms,
 }
 
+impl Targets {
+    async fn list(self, source: &dyn Source) -> Result<Vec<Uuid>, SyncError> {
+        match self {
+            Self::Projects => source.candidates().await,
+            Self::Attorneys => source.booking_candidates().await,
+            Self::Firms => source.firms().await,
+        }
+    }
+}
+
 struct Cadence {
     period_seconds: i64,
     offset_seconds: i64,
@@ -328,12 +338,7 @@ async fn schedule<R>(
     loop {
         let (slot, next) = cadence.slot(Utc::now());
         let mut submitted = true;
-        let candidates = match targets {
-            Targets::Projects => source.candidates().await,
-            Targets::Attorneys => source.booking_candidates().await,
-            Targets::Firms => source.firms().await,
-        };
-        match candidates {
+        match targets.list(source.as_ref()).await {
             Ok(candidates) => {
                 for target in candidates {
                     let id = format!("{}:{target}:{slot}", workflow.name());

@@ -102,9 +102,8 @@ pub(crate) async fn request(
         .map_err(db_error)?
         .ok_or(ApiError::Db("host brand has no Firm".into()))?;
     let Extension(sync) = sync.unwrap_or_default();
-    if let Err(error) = sync.request(firm, Utc::now()).await {
-        tracing::warn!(%firm, %error, "a requested calendar sync did not finish");
-    }
+    let outcome = sync.request(firm, Utc::now()).await;
+    tracing::info!(%firm, ?outcome, "a lawyer requested a calendar sync");
     Ok(Redirect::to(webapp::app_chrome::HEARINGS_PATH))
 }
 
