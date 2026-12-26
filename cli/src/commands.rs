@@ -185,8 +185,8 @@ enum Command {
     /// workspace `AGENTS.md`, the generic skills, and each of your Firms'
     /// supplemental Firm skills.
     Sync {
-        /// Target Navigator host.
-        #[arg(long, required_unless_present_any = ["bump", "source"], conflicts_with_all = ["bump", "source"])]
+        /// Sync one Navigator host. Omit it to cover every `project.host` in the workspace's `navigator.yaml` files.
+        #[arg(long, conflicts_with_all = ["bump", "source"])]
         host: Option<String>,
         /// Synchronize the Navigator source checkout in the workspace.
         #[arg(long, conflicts_with = "bump")]
@@ -906,7 +906,7 @@ fn dispatch(cli: Cli) -> ExitCode {
                 runtime().block_on(projects::watch::run_source_sync(&root, dry_run))
             }
             (Ok(root), None) => runtime().block_on(projects::watch::run_sync(
-                &host.expect("clap requires --host for Project sync"),
+                host.as_deref(),
                 &root,
                 dry_run,
                 verbose,
@@ -8180,6 +8180,7 @@ mod gate_helpers_tests {
         assert!(parses(&[]));
         assert!(parses(&["--dry-run"]));
         assert!(!parses(&["--dir", "/tmp/project-roots"]));
+        assert!(Cli::try_parse_from(["navigator", "sync"]).is_ok());
         assert!(Cli::try_parse_from([
             "navigator",
             "project",

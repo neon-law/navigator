@@ -1,6 +1,6 @@
 //! Synchronize Project checkouts and stream pull activity for the desktop watcher.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -17,6 +17,8 @@ use crate::document_sync::{
 use crate::remote::{self, DocumentClient};
 
 const INTERVAL: Duration = Duration::from_secs(30);
+/// How often a watch refreshes the workspace's skills when nobody asks.
+const SKILLS_INTERVAL: Duration = Duration::from_mins(15);
 const NAVIGATOR_SOURCE: &str = "https://github.com/neon-law/navigator.git";
 
 #[derive(Deserialize)]
@@ -44,12 +46,62 @@ struct CheckoutPreview {
     source_repository_configured: bool,
 }
 
+/// The sites one pass covers.
+struct Sites {
+    hosts: Vec<String>,
+    /// The site each checkout's manifest names, when the manifests chose the
+    /// sites. Two sites can list one Project; its manifest settles which syncs it.
+    owners: BTreeMap<String, String>,
+}
+
+impl Sites {
+    /// The one site named, or every `project.host` in the workspace's manifests.
+    fn read(dir: &Path, host: Option<&str>) -> Self {
+        if let Some(host) = host {
+            return Self {
+                hosts: vec![host.to_owned()],
+                owners: BTreeMap::new(),
+            };
+        }
+        let owners: BTreeMap<_, _> = super::workspace_skills::checkouts(dir)
+            .into_iter()
+            .filter_map(|checkout| Some((checkout.code, checkout.host?)))
+            .collect();
+        let hosts: BTreeSet<_> = owners.values().cloned().collect();
+        Self {
+            hosts: hosts.into_iter().collect(),
+            owners,
+        }
+    }
+
+    fn syncs(&self, host: &str, code: &str) -> bool {
+        self.owners.get(code).is_none_or(|owner| owner == host)
+    }
+
+    /// The site whose Firm rules win a disagreement: production before staging,
+    /// then the one most checkouts name.
+    fn primary(&self) -> Option<&str> {
+        let checkouts = |host| self.owners.values().filter(|&owner| owner == host).count();
+        self.hosts
+            .iter()
+            .max_by_key(|host| {
+                let production = !super::workspace_skills::is_staging_site(host);
+                (production, checkouts(*host))
+            })
+            .map(String::as_str)
+    }
+}
+
 /// Report the checkout state of the signed-in person's active Projects.
-async fn run_preview(host: &str, dir: &Path, verbose: bool) -> ExitCode {
-    match preview(host, dir, verbose).await {
-        Ok(report) => {
+async fn run_preview(sites: &Sites, dir: &Path, verbose: bool) -> ExitCode {
+    match preview(sites, dir, verbose).await {
+        Ok((report, unread)) => {
             println!("{report}");
-            ExitCode::SUCCESS
+            if unread {
+                ExitCode::from(2)
+            } else {
+                ExitCode::SUCCESS
+            }
         }
         Err(error) => {
             eprintln!("navigator: {error:#}");
@@ -58,15 +110,33 @@ async fn run_preview(host: &str, dir: &Path, verbose: bool) -> ExitCode {
     }
 }
 
-async fn preview(host: &str, dir: &Path, verbose: bool) -> Result<String> {
-    if dir.is_dir() {
-        let workspace = Box::pin(super::workspace_skills::sync(dir, host, true)).await?;
+/// Every readable site's checkouts, and whether a site could not be read.
+async fn preview(sites: &Sites, dir: &Path, verbose: bool) -> Result<(String, bool)> {
+    if let Some(primary) = sites.primary().filter(|_| dir.is_dir()) {
+        let workspace = Box::pin(super::workspace_skills::sync(dir, primary, true)).await?;
         print_workspace(&workspace, true, verbose);
     }
-    let (base, token) = remote::resolve(Some(host))?;
-    let projects = visible_projects(&base, &token).await?;
-    serde_json::to_string(&checkout_preview(dir, &base, projects)?)
-        .context("serialize checkout preview")
+    let mut report = Vec::new();
+    let mut unread = 0;
+    for host in &sites.hosts {
+        let read = async {
+            let (base, token) = remote::resolve(Some(host))?;
+            let mut projects = visible_projects(&base, &token).await?;
+            projects.retain(|project| sites.syncs(host, &project.code));
+            checkout_preview(dir, &base, projects)
+        };
+        match read.await {
+            Ok(checkouts) => report.extend(checkouts),
+            Err(error) if sites.hosts.len() == 1 => return Err(error),
+            Err(error) => {
+                eprintln!("navigator: {host}: {error:#}");
+                unread += 1;
+            }
+        }
+    }
+    report.sort_by(|a, b| a.code.cmp(&b.code));
+    let report = serde_json::to_string(&report).context("serialize checkout preview")?;
+    Ok((report, unread > 0))
 }
 
 fn checkout_preview(
@@ -208,8 +278,16 @@ async fn verified_navigator_source(root: &Path, source: &str) -> Result<String> 
 }
 
 /// Synchronize participating active Projects once, keeping document hydration separate.
-pub async fn run_sync(host: &str, dir: &Path, dry_run: bool, verbose: bool) -> ExitCode {
-    if let Err(error) = super::workspace_sessions::check(dir, Some(host), dry_run).await {
+/// Without `host`, cover every site the workspace's manifests name.
+pub async fn run_sync(host: Option<&str>, dir: &Path, dry_run: bool, verbose: bool) -> ExitCode {
+    if Sites::read(dir, host).hosts.is_empty() {
+        eprintln!(
+            "navigator sync: no checkout in {} names a site; pass --host <host> to add your Projects",
+            dir.display()
+        );
+        return ExitCode::from(2);
+    }
+    if let Err(error) = super::workspace_sessions::check(dir, host, dry_run).await {
         eprintln!("navigator sync: {error:#}");
         return if dry_run {
             ExitCode::from(2)
@@ -218,25 +296,47 @@ pub async fn run_sync(host: &str, dir: &Path, dry_run: bool, verbose: bool) -> E
         };
     }
     crate::serving_host::learn(super::repoint::checkout_hosts(dir)).await;
-    if let Err(error) = super::repoint::run(dir, host, dry_run).await {
-        eprintln!("navigator sync: {error:#}");
+    let mut unread = BTreeSet::new();
+    for site in Sites::read(dir, host).hosts {
+        if let Err(error) = super::repoint::run(dir, &site, dry_run).await {
+            eprintln!("navigator sync: {site}: {error:#}");
+            unread.insert(site);
+        }
+    }
+    // A repoint can change the site a manifest names. An offline site is left
+    // out, and the others still sync.
+    let mut sites = Sites::read(dir, host);
+    sites.hosts.retain(|site| !unread.contains(site));
+    let mut failed = !unread.is_empty();
+    if sites.hosts.is_empty() {
         return ExitCode::FAILURE;
     }
     if dry_run {
-        return run_preview(host, dir, verbose).await;
+        let previewed = run_preview(&sites, dir, verbose).await;
+        return if failed { ExitCode::FAILURE } else { previewed };
     }
-    match sync_once(host, None, dir, verbose, None).await {
-        Ok(issues) if issues.is_empty() => ExitCode::SUCCESS,
-        Ok(issues) => {
-            for (project, error) in issues {
-                eprintln!("navigator sync: Project {project}: {error}");
+    for site in &sites.hosts {
+        match sync_projects(site, None, dir, None, &sites).await {
+            Ok(issues) => {
+                for (project, error) in issues {
+                    eprintln!("navigator sync: Project {project}: {error}");
+                    failed = true;
+                }
             }
-            ExitCode::FAILURE
+            Err(error) => {
+                eprintln!("navigator sync: {site}: {error:#}");
+                failed = true;
+            }
         }
-        Err(error) => {
-            eprintln!("navigator sync: {error:#}");
-            ExitCode::FAILURE
-        }
+    }
+    if let Err(error) = sync_workspace(&sites, dir, verbose).await {
+        eprintln!("navigator sync: {error:#}");
+        failed = true;
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
 }
 
@@ -259,8 +359,8 @@ pub async fn sync_project(host: Option<&str>, code: &str, dir: &Path) -> Result<
 pub(super) async fn sync_release_checkouts(
     host: &str,
     root: &Path,
-    selected: &std::collections::BTreeSet<String>,
-) -> Result<std::collections::BTreeMap<String, String>> {
+    selected: &BTreeSet<String>,
+) -> Result<BTreeMap<String, String>> {
     sync_once(host, None, root, false, Some(selected)).await
 }
 
@@ -269,15 +369,40 @@ async fn sync_once(
     code: Option<&str>,
     dir: &Path,
     verbose: bool,
-    selected: Option<&std::collections::BTreeSet<String>>,
-) -> Result<std::collections::BTreeMap<String, String>> {
+    selected: Option<&BTreeSet<String>>,
+) -> Result<BTreeMap<String, String>> {
+    let sites = Sites::read(dir, Some(host));
+    let issues = sync_projects(host, code, dir, selected, &sites).await?;
+    if selected.is_none() {
+        sync_workspace(&sites, dir, verbose).await?;
+    }
+    Ok(issues)
+}
+
+/// Write the generic layer and every Firm's skills once for the whole workspace.
+async fn sync_workspace(sites: &Sites, dir: &Path, verbose: bool) -> Result<()> {
+    let primary = sites.primary().context("no site to read skills from")?;
+    let workspace = Box::pin(super::workspace_skills::sync(&ready(dir)?, primary, false)).await?;
+    print_workspace(&workspace, false, verbose);
+    Ok(())
+}
+
+async fn sync_projects(
+    host: &str,
+    code: Option<&str>,
+    dir: &Path,
+    selected: Option<&BTreeSet<String>>,
+    sites: &Sites,
+) -> Result<BTreeMap<String, String>> {
     let dir = &ready(dir)?;
     let (base, token) = remote::resolve(Some(host))?;
     let projects = visible_projects(&base, &token).await?;
-    let mut issues = std::collections::BTreeMap::new();
+    let mut issues = BTreeMap::new();
     let mut matched = false;
     for project in projects {
-        if selected.is_some_and(|codes| !codes.contains(&project.code)) {
+        if selected.is_some_and(|codes| !codes.contains(&project.code))
+            || !sites.syncs(host, &project.code)
+        {
             continue;
         }
         if !matches!(project.status.as_str(), "open" | "pitch") {
@@ -302,10 +427,6 @@ async fn sync_once(
         code.is_none() || matched,
         "opened Project is absent from the active participation inventory"
     );
-    if selected.is_none() {
-        let workspace = Box::pin(super::workspace_skills::sync(dir, host, false)).await?;
-        print_workspace(&workspace, false, verbose);
-    }
     Ok(issues)
 }
 
@@ -357,8 +478,17 @@ enum WatchEvent<'a> {
     },
     /// Every Project in the pass was tried.
     Pass { projects: usize },
-    /// No Project can sync until the person signs in.
-    SignInRequired { message: String },
+    /// The workspace's skills and Firm rules were refreshed.
+    Skills {
+        changes: usize,
+        missing: Vec<String>,
+    },
+    /// A site's Projects cannot sync until the person signs in there.
+    SignInRequired {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        host: Option<&'a str>,
+        message: String,
+    },
     /// The pass, or the watch itself, could not run.
     Failed { message: String },
 }
@@ -400,10 +530,10 @@ fn emit(json: bool, event: &WatchEvent) {
     }
 }
 
-fn failure_event(error: &anyhow::Error) -> WatchEvent<'static> {
+fn failure_event<'a>(host: Option<&'a str>, error: &anyhow::Error) -> WatchEvent<'a> {
     let message = format!("{error:#}");
     if remote::needs_sign_in(error) {
-        WatchEvent::SignInRequired { message }
+        WatchEvent::SignInRequired { host, message }
     } else {
         WatchEvent::Failed { message }
     }
@@ -445,7 +575,9 @@ impl Checkout {
     }
 }
 
-/// Keep polling until Ctrl-C. An unavailable Project does not stop the others.
+/// Keep polling until Ctrl-C. An unavailable Project or site does not stop the
+/// others. Without `host`, each pass covers every site the workspace's
+/// manifests name, and the watch also keeps the workspace's skills current.
 /// `json` writes one [`WatchEvent`] per line to stdout for a program to read.
 pub async fn run(
     dir: &Path,
@@ -490,7 +622,7 @@ async fn run_until(
     match watch(dir, host, checkouts_only, json, interrupt, requests).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            emit(json, &failure_event(&error));
+            emit(json, &failure_event(host, &error));
             eprintln!("navigator: {error:#}");
             ExitCode::from(2)
         }
@@ -505,7 +637,9 @@ async fn watch(
     interrupt: Interrupt,
     mut requests: Receiver<()>,
 ) -> Result<()> {
-    remote::resolve(host)?;
+    if Sites::read(dir, host).owners.is_empty() {
+        remote::resolve(host)?;
+    }
     command(Path::new("."), "jj", &["--version"]).await?;
     let dir = ready(dir)?;
     let mut copies = HashMap::new();
@@ -525,20 +659,46 @@ async fn watch(
 
     // Polling never ends, so only the interrupt answers.
     let polling: futures::future::BoxFuture<'_, std::io::Result<()>> = Box::pin(async {
+        let mut skills_synced = None::<tokio::time::Instant>;
         loop {
-            tokio::select! {
+            let requested = tokio::select! {
                 biased;
-                Some(()) = requests.recv() => interval.reset(),
-                _ = interval.tick() => {}
-            }
+                Some(()) = requests.recv() => {
+                    interval.reset();
+                    true
+                }
+                _ = interval.tick() => false,
+            };
             if let Err(error) = poll(&dir, host, &mut copies, checkouts_only, json).await {
-                emit(json, &failure_event(&error));
+                emit(json, &failure_event(host, &error));
                 eprintln!("navigator: {error:#}");
+            }
+            let due = skills_synced.is_none_or(|at| at.elapsed() >= SKILLS_INTERVAL);
+            if host.is_none() && (requested || due) {
+                refresh_skills(&dir, json).await;
+                skills_synced = Some(tokio::time::Instant::now());
             }
         }
     });
     let (signal, ..) = futures::future::select_all([interrupt, polling]).await;
     signal.context("listen for Ctrl-C")
+}
+
+/// Refresh the workspace's skills and Firm rules from the sites its manifests name.
+async fn refresh_skills(dir: &Path, json: bool) {
+    let sites = Sites::read(dir, None);
+    let Some(primary) = sites.primary() else {
+        return;
+    };
+    let (changes, missing) =
+        match Box::pin(super::workspace_skills::sync(dir, primary, false)).await {
+            Ok(report) => (report.changes.len(), report.missing),
+            Err(error) => (0, vec![format!("{error:#}")]),
+        };
+    for item in &missing {
+        eprintln!("navigator: skills: {item}");
+    }
+    emit(json, &WatchEvent::Skills { changes, missing });
 }
 
 async fn poll(
@@ -549,9 +709,63 @@ async fn poll(
     json: bool,
 ) -> Result<()> {
     emit(json, &WatchEvent::Checking);
+    let sites = Sites::read(dir, host);
+    let mut tried = BTreeSet::new();
+    if sites.owners.is_empty() {
+        // One site, named by the caller or by the only stored session.
+        poll_site(dir, host, &sites, copies, checkouts_only, json, &mut tried).await?;
+    }
+    let mut failures = Vec::new();
+    for site in sites.hosts.iter().filter(|_| !sites.owners.is_empty()) {
+        let site = site.as_str();
+        let pass = poll_site(
+            dir,
+            Some(site),
+            &sites,
+            copies,
+            checkouts_only,
+            json,
+            &mut tried,
+        );
+        if let Err(error) = pass.await {
+            eprintln!("navigator: {site}: {error:#}");
+            // Its checkouts stay on screen, marked as behind.
+            let outcome = Err(error);
+            for code in sites.owners.iter().filter(|(_, owner)| *owner == site) {
+                emit(json, &project_event(code.0, &outcome));
+                tried.insert(code.0.clone());
+            }
+            failures.extend(outcome.err().map(|error| (site, error)));
+        }
+    }
+    let projects = tried.len();
+    emit(json, &WatchEvent::Pass { projects });
+    // An offline site shows on its own Projects; a sign-in needs the person.
+    let every_site_failed = failures.len() == sites.hosts.len();
+    for (site, error) in &failures {
+        if every_site_failed || remote::needs_sign_in(error) {
+            emit(json, &failure_event(Some(site), error));
+        }
+    }
+    Ok(())
+}
+
+/// Sync one site's Projects, adding each code to `tried`.
+async fn poll_site(
+    dir: &Path,
+    host: Option<&str>,
+    sites: &Sites,
+    copies: &mut HashMap<PathBuf, String>,
+    checkouts_only: bool,
+    json: bool,
+    tried: &mut BTreeSet<String>,
+) -> Result<()> {
     let (base, token) = remote::resolve(host)?;
     let mut projects = visible_projects(&base, &token).await?;
-    projects.retain(|project| matches!(project.status.as_str(), "open" | "pitch"));
+    projects.retain(|project| {
+        matches!(project.status.as_str(), "open" | "pitch")
+            && sites.syncs(host.unwrap_or(&base), &project.code)
+    });
     for project in &projects {
         let outcome = async {
             let dir = &ready(dir)?;
@@ -574,12 +788,11 @@ async fn poll(
         }
         .await;
         emit(json, &project_event(&project.code, &outcome));
+        tried.insert(project.code.clone());
         if let Err(error) = outcome {
             eprintln!("navigator: Project {}: {error:#}", project.code);
         }
     }
-    let projects = projects.len();
-    emit(json, &WatchEvent::Pass { projects });
     Ok(())
 }
 
@@ -729,7 +942,6 @@ async fn update_checkout(dir: &Path, project: &Project, url: &str, base: &str) -
         "local origin differs from the Project repository"
     );
     prepare_jj(&root).await?;
-    let previous_main = checkout_commit(&root, "present(main@origin)").await?;
     // Fetch only the Project's recorded repository. An existing checkout
     // may retain a contributor's personal fork.
     let fetch = [
@@ -743,7 +955,7 @@ async fn update_checkout(dir: &Path, project: &Project, url: &str, base: &str) -
     ];
     check_push_destinations(&root, url)?;
     command(&root, "jj", &fetch).await?;
-    let checkout = advance_clean_checkout(&root, &project.code, &previous_main).await?;
+    let checkout = advance_clean_checkout(&root, &project.code).await?;
     if cloned && checkout == Checkout::Current {
         return Ok(Checkout::Cloned);
     }
@@ -766,7 +978,6 @@ pub(super) async fn refresh_release_checkout(
         "checkout origin differs from the verified release source"
     );
     if root.join(".jj").is_dir() && branch == "main" {
-        let previous = checkout_commit(root, "present(main@origin)").await?;
         command(
             root,
             "jj",
@@ -779,7 +990,7 @@ pub(super) async fn refresh_release_checkout(
             ],
         )
         .await?;
-        advance_clean_checkout(root, branch, &previous).await?;
+        advance_clean_checkout(root, branch).await?;
         return Ok(());
     }
     ensure!(
@@ -823,7 +1034,9 @@ pub(super) async fn checkout_commit(root: &Path, revision: &str) -> Result<Strin
     Ok(output.trim().to_owned())
 }
 
-async fn advance_clean_checkout(root: &Path, code: &str, previous_main: &str) -> Result<Checkout> {
+/// Move an empty working copy whose parent is an earlier commit of main to its
+/// tip, however many passes ago it fell behind.
+async fn advance_clean_checkout(root: &Path, code: &str) -> Result<Checkout> {
     let main = checkout_commit(root, "present(main@origin)").await?;
     let parent = checkout_commit(root, "parents(@)").await?;
     if main == parent {
@@ -835,15 +1048,13 @@ async fn advance_clean_checkout(root: &Path, code: &str, previous_main: &str) ->
     }
     let clean = git_working_copy_clean(root).await?;
     if clean
-        && !previous_main.is_empty()
-        && parent == previous_main
-        && git_output(root, &["merge-base", "--is-ancestor", previous_main, &main])
+        && git_output(root, &["merge-base", "--is-ancestor", &parent, &main])
             .await?
             .status
             .success()
     {
         let source = format!(
-            r#"@ & empty() & ~conflicts() & children({previous_main}) & heads(@::) & ~bookmarks() & ~tags() & description(exact:"")"#
+            r#"@ & empty() & ~conflicts() & children({parent}) & heads(@::) & ~bookmarks() & ~tags() & description(exact:"")"#
         );
         if !checkout_commit(root, &source).await?.is_empty() {
             // Re-evaluate the selection after jj snapshots the working copy,
@@ -1697,7 +1908,10 @@ exec '{}' "$@"
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("checkouts");
 
-        assert_eq!(run_sync(&host, &root, true, false).await, ExitCode::SUCCESS);
+        assert_eq!(
+            run_sync(Some(&host), &root, true, false).await,
+            ExitCode::SUCCESS
+        );
         assert!(!root.exists(), "a dry run writes nothing");
         std::fs::create_dir_all(root.join("closed-matter")).unwrap();
         let issues = sync_once(&host, None, &root, false, None).await.unwrap();
@@ -1705,10 +1919,13 @@ exec '{}' "$@"
         assert!(root.join("AGENTS.md").is_file());
         assert!(root.join("closed-matter").is_dir());
         assert_eq!(
-            run_sync(&host, &root, false, false).await,
+            run_sync(Some(&host), &root, false, false).await,
             ExitCode::FAILURE
         );
-        assert_eq!(run_sync(&host, &root, true, false).await, ExitCode::SUCCESS);
+        assert_eq!(
+            run_sync(Some(&host), &root, true, false).await,
+            ExitCode::SUCCESS
+        );
 
         let error = sync_project(Some(&host), "closed-matter", &root)
             .await
@@ -1733,7 +1950,7 @@ exec '{}' "$@"
             ExitCode::from(2)
         );
         assert_eq!(
-            run_sync("signed-out.example.test", &root, true, false).await,
+            run_sync(Some("signed-out.example.test"), &root, true, false).await,
             ExitCode::from(2)
         );
     }
@@ -1786,7 +2003,7 @@ exec '{}' "$@"
 
         std::fs::write(checkout.join("local.txt"), "unfinished work")?;
         assert_eq!(
-            run_sync(&host, &root, false, false).await,
+            run_sync(Some(&host), &root, false, false).await,
             ExitCode::SUCCESS
         );
         assert_eq!(
@@ -1883,7 +2100,7 @@ exec '{}' "$@"
         ] {
             assert!(script.contains(&answer));
             std::fs::write(&declining, script.replace(&answer, &silent))?;
-            let outcome = super::advance_clean_checkout(&checkout, "matter", &previous).await?;
+            let outcome = super::advance_clean_checkout(&checkout, "matter").await?;
             assert!(matches!(outcome, Checkout::LocalWork { behind: 1.. }));
             assert_eq!(checkout_commit(&checkout, "parents(@)").await?, previous);
         }
@@ -2243,10 +2460,10 @@ exec '{}' "$@"
             line(&WatchEvent::Pass { projects: 1 }),
             json!({"event": "pass", "projects": 1})
         );
-        assert_eq!(line(&failure_event(&anyhow!("x")))["event"], "failed");
+        assert_eq!(line(&failure_event(None, &anyhow!("x")))["event"], "failed");
         let signed_out = remote::resolve(Some("signed-out.example.test")).unwrap_err();
         assert_eq!(
-            line(&failure_event(&signed_out))["event"],
+            line(&failure_event(Some("two.example.test"), &signed_out))["event"],
             "sign_in_required"
         );
     }
@@ -2337,6 +2554,12 @@ exec '{}' "$@"
             std::fs::read_to_string(checkout.join("local.txt"))?,
             "unfinished work"
         );
+        // Once the work is gone the next pass catches up, though main was
+        // already fetched while the work held the checkout.
+        std::fs::remove_file(checkout.join("local.txt"))?;
+        assert!(matches!(sync().await?, Checkout::Advanced { .. }));
+        assert!(checkout.join("server.txt").exists());
+        assert_eq!(sync().await?, Checkout::Current);
         Ok(())
     }
 
@@ -2456,11 +2679,11 @@ exec '{}' "$@"
         let link = temp.path().join("link");
         std::os::unix::fs::symlink(&root, &link).unwrap();
         assert_eq!(
-            run_sync(&host, &link, false, false).await,
+            run_sync(Some(&host), &link, false, false).await,
             ExitCode::FAILURE
         );
         assert_eq!(
-            run_sync("signed-out.example.test", &root, false, false).await,
+            run_sync(Some("signed-out.example.test"), &root, false, false).await,
             ExitCode::FAILURE
         );
     }
@@ -2489,11 +2712,11 @@ exec '{}' "$@"
         let _login = crate::projects::test_login::signed_in(&server.uri()).await;
         let temp = tempfile::tempdir().unwrap();
         assert_eq!(
-            run_sync(&server.uri(), temp.path(), true, false).await,
+            run_sync(Some(&server.uri()), temp.path(), true, false).await,
             ExitCode::from(2)
         );
         assert_eq!(
-            run_sync(&server.uri(), temp.path(), false, false).await,
+            run_sync(Some(&server.uri()), temp.path(), false, false).await,
             ExitCode::FAILURE
         );
     }
@@ -2621,6 +2844,162 @@ exec '{}' "$@"
         Ok(())
     }
 
+    fn checkout_naming(root: &Path, code: &str, host: &str) {
+        let dir = root.join(code);
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = format!("version: 26.12.25\nproject:\n  host: {host}\n  name: {code}\n");
+        std::fs::write(dir.join("navigator.yaml"), manifest).unwrap();
+    }
+
+    #[test]
+    fn manifests_choose_the_sites_and_production_settles_the_rules() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(Sites::read(root.path(), None).primary().is_none());
+        checkout_naming(root.path(), "one", "www.neonlaw.com");
+        checkout_naming(root.path(), "two", "zz.example.test");
+        checkout_naming(root.path(), "three", "https://zz.example.test");
+        let sites = Sites::read(root.path(), None);
+        assert_eq!(
+            sites.hosts,
+            ["https://www.neonlaw.com", "https://zz.example.test"]
+        );
+        assert_eq!(sites.primary(), Some("https://zz.example.test"));
+        assert!(sites.syncs("https://zz.example.test", "two"));
+        assert!(!sites.syncs("https://www.neonlaw.com", "two"));
+        assert!(sites.syncs("https://www.neonlaw.com", "not-cloned-yet"));
+        let named = Sites::read(root.path(), Some("other.example.test"));
+        assert_eq!(named.hosts, ["other.example.test"]);
+        assert!(named.syncs("other.example.test", "two"));
+        // A stray site neither wins by name nor by the last one read.
+        checkout_naming(root.path(), "four", "aa.example.test");
+        checkout_naming(root.path(), "five", "zzz.example.test");
+        let sites = Sites::read(root.path(), None);
+        assert_eq!(sites.primary(), Some("https://zz.example.test"));
+    }
+
+    /// Skills that cannot be linked fail the sync and are reported by the watch.
+    #[tokio::test]
+    async fn a_blocked_skills_folder_fails_the_sync() {
+        let _jj = jj_stand_in();
+        let offline = "http://127.0.0.1:9";
+        let _login = crate::projects::test_login::signed_in(offline).await;
+        let root = tempfile::tempdir().unwrap();
+        checkout_naming(root.path(), "one", offline);
+        std::fs::write(root.path().join(".agents"), "not a folder").unwrap();
+        let sites = Sites::read(root.path(), None);
+        assert!(sync_workspace(&sites, root.path(), false).await.is_err());
+        assert_eq!(
+            run_sync(None, root.path(), false, false).await,
+            ExitCode::FAILURE
+        );
+        refresh_skills(root.path(), true).await;
+        assert_eq!(
+            std::fs::read_to_string(root.path().join(".agents")).unwrap(),
+            "not a folder"
+        );
+    }
+
+    /// Two sites list one Project and a third is signed out: the manifest's
+    /// site syncs it, the other leaves it alone, and both are still read.
+    #[tokio::test]
+    async fn a_pass_without_a_host_covers_every_site_the_manifests_name() -> Result<()> {
+        let _jj = jj_stand_in();
+        let id = Uuid::new_v4();
+        let url = "https://forge.example.test/sample-firm/shared";
+        let shared = json!([{"id": id, "code": "shared", "status": "open", "repository_url": url}]);
+        let (first, _login) = site(shared.clone()).await;
+        let second = MockServer::start().await;
+        answer(&second, "GET", "/app/api/projects", 200, shared).await;
+        crate::projects::test_login::also_signed_in(&second.uri());
+        let root = tempfile::tempdir()?;
+        checkout_naming(root.path(), "shared", &first.uri());
+        checkout_naming(root.path(), "other", &second.uri());
+        checkout_naming(root.path(), "away", "signed-out.example.test");
+
+        poll(root.path(), None, &mut HashMap::new(), true, true).await?;
+        let door = format!("/app/api/projects/{id}");
+        let reads = async |server: &MockServer, route: &str| {
+            let requests = server.received_requests().await.unwrap();
+            requests.iter().filter(|r| r.url.path() == route).count()
+        };
+        for server in [&first, &second] {
+            assert_eq!(reads(server, "/app/api/projects").await, 1);
+        }
+        assert!(reads(&first, &door).await > 0);
+        assert_eq!(reads(&second, &door).await, 0);
+
+        // The watch starts without a host and refreshes the workspace's skills.
+        let written = root.path().join("AGENTS.md");
+        let (send, requests) = mpsc::channel(1);
+        let interrupt = Box::pin(async move {
+            while !written.is_file() {
+                tokio::task::yield_now().await;
+            }
+            // The third request is only accepted once a second pass has ended.
+            for _ in 0..3 {
+                send.send(()).await.unwrap();
+            }
+            Ok(())
+        });
+        let watching = watch(root.path(), None, true, true, interrupt, requests);
+        tokio::time::timeout(Duration::from_secs(20), watching).await??;
+        assert!(root.path().join(".agents/skills").is_dir());
+
+        // A signed-out site stops a one-time sync before it writes anything.
+        assert_eq!(
+            run_sync(None, root.path(), true, false).await,
+            ExitCode::from(2)
+        );
+        std::fs::remove_dir_all(root.path().join("away"))?;
+        assert_eq!(
+            run_sync(None, root.path(), true, false).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            run_sync(None, root.path(), false, false).await,
+            ExitCode::FAILURE
+        );
+
+        // An offline site fails the sync after the others are read.
+        let offline = "http://127.0.0.1:9";
+        crate::projects::test_login::also_signed_in(offline);
+        checkout_naming(root.path(), "offline", offline);
+        let before = reads(&first, &door).await;
+        for (dry_run, code) in [(true, ExitCode::from(2)), (false, ExitCode::FAILURE)] {
+            assert_eq!(run_sync(None, root.path(), dry_run, false).await, code);
+        }
+        assert!(reads(&first, &door).await > before);
+        poll(root.path(), None, &mut HashMap::new(), true, true).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_preview_lists_checkouts_by_code() -> Result<()> {
+        let inventory = json!([
+            {"id": Uuid::new_v4(), "code": "second-matter", "status": "open"},
+            {"id": Uuid::new_v4(), "code": "first-matter", "status": "open"},
+        ]);
+        let (server, _login) = site(inventory).await;
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("absent");
+        let sites = Sites::read(&dir, Some(&server.uri()));
+        let (report, unread) = preview(&sites, &dir, false).await?;
+        assert!(!unread);
+        assert!(report.find("first-matter").unwrap() < report.find("second-matter").unwrap());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_sync_without_a_host_or_a_manifest_asks_for_the_host() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(
+            run_sync(None, root.path(), false, false).await,
+            ExitCode::from(2)
+        );
+        refresh_skills(root.path(), true).await;
+        assert!(!root.path().join("AGENTS.md").exists());
+    }
+
     #[test]
     fn the_watch_coalesces_requests_and_stops_reading_after_it_closes() {
         let (send, mut requests) = mpsc::channel(1);
@@ -2647,7 +3026,7 @@ exec '{}' "$@"
         let dir = temp.path().canonicalize()?;
         seed_checkout_forges(&dir, "site.example.test").await?;
         let seed = dir.join("seed");
-        let state = advance_clean_checkout(&seed, "matter", "").await?;
+        let state = advance_clean_checkout(&seed, "matter").await?;
         assert_eq!(state, Checkout::NoMain);
         Ok(())
     }

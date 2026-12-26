@@ -873,7 +873,7 @@ impl FirmRulesSource {
     }
 }
 
-fn is_staging_site(base: &str) -> bool {
+pub(super) fn is_staging_site(base: &str) -> bool {
     reqwest::Url::parse(base)
         .is_ok_and(|url| url.host_str().is_some_and(views::brand::is_staging_host))
 }

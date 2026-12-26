@@ -199,6 +199,15 @@ pub(crate) mod test_login {
         }
     }
 
+    /// Add a session for another deployment to this login.
+    pub(crate) fn also_signed_in(base: &str) {
+        let path = credentials::default_credentials_path();
+        let mut sessions = credentials::load(&path).unwrap();
+        let session = sessions.hosts.values().next().unwrap().clone();
+        sessions.set(base, session);
+        credentials::save(&path, &sessions).unwrap();
+    }
+
     /// Record that the deployment at `base` serves `host`, in this login.
     pub(crate) fn serve(host: &str, base: &str) {
         let path = credentials::default_credentials_path();

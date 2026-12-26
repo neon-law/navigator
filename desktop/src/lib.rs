@@ -29,7 +29,11 @@ enum Event {
     Pass {
         projects: usize,
     },
+    Skills {
+        missing: Vec<String>,
+    },
     SignInRequired {
+        host: Option<String>,
         message: String,
     },
     Failed {
@@ -113,6 +117,10 @@ pub struct Status {
     pub projects: BTreeMap<String, Project>,
     pub last_synced: Option<DateTime<Utc>>,
     pub pulls: VecDeque<Pull>,
+    /// The site to sign in to, when the watch names one.
+    pub sign_in_host: Option<String>,
+    /// What the last skill refresh could not bring current.
+    pub missing_skills: Vec<String>,
     seen: BTreeMap<String, Project>,
 }
 
@@ -159,7 +167,11 @@ impl Status {
                     self.last_synced = Some(Utc::now());
                 }
             }
-            Event::SignInRequired { message } => self.watch = Watch::SignInRequired(message),
+            Event::Skills { missing } => self.missing_skills = missing,
+            Event::SignInRequired { host, message } => {
+                self.sign_in_host = host;
+                self.watch = Watch::SignInRequired(message);
+            }
             Event::Failed { message } => self.watch = Watch::Failed(message),
             Event::Unknown => {}
         }
@@ -196,6 +208,18 @@ impl Status {
             }
         }
     }
+}
+
+/// Whether a checkout under the workspace names its own site, so the watch can
+/// find every site without asking the person for one.
+#[must_use]
+pub fn has_checkouts(workspace: &std::path::Path) -> bool {
+    std::fs::read_dir(workspace).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            !entry.file_name().to_string_lossy().starts_with('.')
+                && entry.path().join("navigator.yaml").is_file()
+        })
+    })
 }
 
 /// The host in what a person typed or pasted, or `None` when it names none.
@@ -291,6 +315,36 @@ mod tests {
         ] {
             assert_eq!(state.label(), label);
         }
+    }
+
+    #[test]
+    fn a_signed_out_site_is_named_and_missing_skills_are_kept() {
+        let status = after(&[
+            SYNCED,
+            r#"{"event":"pass","projects":1}"#,
+            r#"{"event":"sign_in_required","host":"https://two.example.com","message":"expired"}"#,
+            r#"{"event":"skills","changes":2,"missing":["Firm rules need access"]}"#,
+        ]);
+        assert_eq!(status.headline(), "Sign in to keep syncing");
+        assert_eq!(
+            status.sign_in_host.as_deref(),
+            Some("https://two.example.com")
+        );
+        assert_eq!(status.missing_skills, ["Firm rules need access"]);
+        assert_eq!(status.projects.len(), 1);
+    }
+
+    #[test]
+    fn only_a_visible_folder_with_a_manifest_is_a_checkout() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(!has_checkouts(&root.path().join("absent")));
+        for folder in ["notes", ".firm"] {
+            std::fs::create_dir(root.path().join(folder)).unwrap();
+        }
+        std::fs::write(root.path().join(".firm/navigator.yaml"), "").unwrap();
+        assert!(!has_checkouts(root.path()));
+        std::fs::write(root.path().join("notes/navigator.yaml"), "").unwrap();
+        assert!(has_checkouts(root.path()));
     }
 
     #[test]
