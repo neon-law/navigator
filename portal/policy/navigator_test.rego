@@ -3836,6 +3836,26 @@ test_mail_signature_requires_a_lawyer_session if {
     not authz.allow with input as {"path": path, "method": "GET", "session": null}
 }
 
+test_client_email_plan_requires_interactive_lawyer_tier if {
+    path := ["app", "api", "mail", "plan"]
+    every session in [owner_session, admin_session, lawyer_session] {
+        authz.allow with input as {"path": path, "method": "POST", "session": session}
+    }
+    every session in [clerk_session, client_session, null, object.union(owner_session, {"source": "ci"})] {
+        not authz.allow with input as {"path": path, "method": "POST", "session": session}
+    }
+}
+
+test_working_log_requires_interactive_lawyer_tier if {
+    path := ["app", "api", "projects", "synthetic", "working-log"]
+    every method in ["GET", "POST"] {
+        authz.allow with input as {"path": path, "method": method, "session": lawyer_session}
+        every session in [clerk_session, client_session, null, object.union(owner_session, {"source": "ci"})] {
+            not authz.allow with input as {"path": path, "method": method, "session": session}
+        }
+    }
+}
+
 test_ci_cannot_read_mail_signatures if {
     session := object.union(owner_session, {"source": "ci"})
     not authz.allow with input as {"path": ["app", "api", "mail-signature"], "method": "GET", "session": session}

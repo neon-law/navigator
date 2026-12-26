@@ -454,8 +454,10 @@ async fn seed_synthetic_firm(world: &mut MailPlanWorld) {
     world.lawyer_csrf = lawyer_csrf;
     world.client_cookie = client_cookie;
     world.client_csrf = client_csrf;
+    let mut state = portal::test_support::app_state(db).await;
+    state.policy = portal::policy::PolicyClient::embedded().expect("embedded policy compiles");
     world.app = Some(server::neon_router(
-        portal::test_support::app_state(db).await,
+        state,
         Path::new(portal::DEFAULT_PUBLIC_DIR),
     ));
 }

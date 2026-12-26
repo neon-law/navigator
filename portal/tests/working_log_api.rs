@@ -191,7 +191,7 @@ async fn working_log_is_firm_internal_privileged_newest_first_and_append_only() 
             (
                 "client",
                 session(Some(client), Role::Client),
-                StatusCode::NOT_FOUND,
+                StatusCode::FORBIDDEN,
                 StatusCode::FORBIDDEN,
             ),
             ("ci", ci, StatusCode::FORBIDDEN, StatusCode::FORBIDDEN),

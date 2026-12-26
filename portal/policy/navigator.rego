@@ -1909,6 +1909,7 @@ route_allow if {
     not input.path[4] == "references"
     not input.path[4] == "handoffs"
     not input.path[4] == "drive-export"
+    not input.path[4] == "working-log"
     is_authenticated(input.session)
 }
 
@@ -3073,6 +3074,18 @@ route_allow if {
     input.path[5] == "refresh"
     input.method == "POST"
     is_lawyer(input.session)
+}
+
+# A lawyer plans client email for the Projects they can read; the handler scopes the rows.
+route_allow if {
+    input.path == ["app", "api", "mail", "plan"]
+    input.method == "POST"
+    is_lawyer(input.session)
+}
+
+ci_matter_content_denied if {
+    input.session.source == "ci"
+    input.path == ["app", "api", "mail", "plan"]
 }
 
 # A lawyer reads only their own mail signature; the handler checks the account.
