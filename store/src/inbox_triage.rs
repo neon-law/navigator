@@ -9,6 +9,8 @@
 //! until a person confirms or overrides it; every correction is recorded on
 //! the row itself.
 
+pub mod thread;
+
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -724,13 +726,7 @@ async fn approved_filing_context(
     approval: &FilingApproval,
 ) -> Result<(crate::inbox::Conversation, crate::inbox::Message), InboxError> {
     let actor = crate::inbox::load_person(db, approval.approved_by).await?;
-    if !crate::access::matter_viewer(db, Some(actor.id), actor.role, approval.project_id)
-        .await
-        .map_err(InboxError::Db)?
-        .is_some_and(crate::access::MatterViewer::is_firm_side)
-    {
-        return Err(InboxError::Denied);
-    }
+    require_project_side(db, &actor, approval.project_id).await?;
     let triage = find_by_id(db, approval.triage_id)
         .await?
         .filter(|triage| {
@@ -739,39 +735,68 @@ async fn approved_filing_context(
                 && triage.updated_at == approval.review_revision
         })
         .ok_or(InboxError::NotFound)?;
-    if !crate::inbox::triage_reviewer_may_resolve(db, &actor, triage.firm_id).await? {
-        return Err(InboxError::Denied);
-    }
-    let project = crate::projects::find_by_id(db, approval.project_id)
-        .await?
-        .filter(|project| project.firm_id == Some(triage.firm_id) && project.status == "open")
-        .ok_or(InboxError::NotFound)?;
     let message = crate::inbox::message_by_id(db, approval.message_id)
         .await?
         .ok_or(InboxError::NotFound)?;
-    crate::inbox::require_mailbox_access(approval.approved_by, message.conversation_id).await?;
     let conversation = crate::inbox::conversation_by_id(db, message.conversation_id)
         .await?
+        .filter(|conversation| conversation.firm_id == triage.firm_id)
         .ok_or(InboxError::NotFound)?;
+    require_filing_destination(db, &actor, &conversation, approval.project_id).await?;
     if !filing_source_is_reviewable(&conversation, &message) {
-        return Err(InboxError::NotFound);
-    }
-    if conversation.firm_id != triage.firm_id
-        || conversation.trashed_at.is_some()
-        || conversation
-            .brand_key
-            .as_deref()
-            .is_some_and(|brand| brand != project.brand)
-        || conversation
-            .project_id
-            .is_some_and(|assigned| assigned != project.id)
-    {
         return Err(InboxError::NotFound);
     }
     if latest_assignment_id(db, conversation.id).await? != approval.assignment_id {
         return Err(InboxError::NotFound);
     }
     Ok((conversation, message))
+}
+
+/// Whether this person may file the Conversation's Messages to the Project:
+/// Firm intake reach, mailbox access, and an open Project on the same Firm
+/// and Brand that the Conversation is not assigned away from. The caller has
+/// already established the person's access to the Project.
+async fn require_filing_destination(
+    db: &ApplicationStore,
+    actor: &crate::persons::Person,
+    conversation: &crate::inbox::Conversation,
+    project_id: Uuid,
+) -> Result<crate::projects::Project, InboxError> {
+    if !crate::inbox::triage_reviewer_may_resolve(db, actor, conversation.firm_id).await? {
+        return Err(InboxError::Denied);
+    }
+    crate::inbox::require_mailbox_access(actor.id, conversation.id).await?;
+    crate::projects::find_by_id(db, project_id)
+        .await?
+        .filter(|project| {
+            project.firm_id == Some(conversation.firm_id)
+                && project.status == "open"
+                && conversation.trashed_at.is_none()
+                && conversation
+                    .brand_key
+                    .as_deref()
+                    .is_none_or(|brand| brand == project.brand)
+                && conversation
+                    .project_id
+                    .is_none_or(|assigned| assigned == project.id)
+        })
+        .ok_or(InboxError::NotFound)
+}
+
+async fn require_project_side(
+    db: &ApplicationStore,
+    actor: &crate::persons::Person,
+    project_id: Uuid,
+) -> Result<(), InboxError> {
+    if crate::access::matter_viewer(db, Some(actor.id), actor.role, project_id)
+        .await
+        .map_err(InboxError::Db)?
+        .is_some_and(crate::access::MatterViewer::is_firm_side)
+    {
+        Ok(())
+    } else {
+        Err(InboxError::Denied)
+    }
 }
 
 fn filing_source_is_reviewable(

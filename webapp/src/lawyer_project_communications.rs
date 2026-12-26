@@ -33,6 +33,13 @@ pub struct CommunicationRow {
     pub summary_shared: bool,
     #[serde(default)]
     pub documents: Vec<(String, String)>,
+    /// The Inbox Conversation this was filed from, when it was.
+    #[serde(default)]
+    pub thread: Option<String>,
+    /// This entry's place among the thread's filed messages, oldest first,
+    /// and how many there are; absent for a thread of one.
+    #[serde(default)]
+    pub thread_place: Option<(usize, usize)>,
 }
 
 /// Project the stored thread into the notes and correspondence shapes. Pure:
@@ -44,6 +51,7 @@ pub(crate) fn communication_views(
     rows: &[store::communications::Communication],
     documents: &[store::assets::Asset],
     author_names: &std::collections::HashMap<uuid::Uuid, String>,
+    threads: &std::collections::HashMap<uuid::Uuid, uuid::Uuid>,
 ) -> (Vec<CommunicationRow>, Vec<CommunicationRow>) {
     let by_id: std::collections::HashMap<_, _> =
         documents.iter().map(|doc| (doc.id, doc)).collect();
@@ -92,6 +100,8 @@ pub(crate) fn communication_views(
                 .map(|id| format!("https://www.notion.so/{}", id.simple())),
             summary_shared: summaries.contains(row.id.to_string().as_str()),
             documents,
+            thread: threads.get(&row.id).map(uuid::Uuid::to_string),
+            thread_place: None,
             id: row.id.to_string(),
             channel: row.channel.clone(),
             direction: row.direction.clone(),
@@ -133,7 +143,37 @@ fn excerpt_body(body: &str) -> String {
 /// Entries on one page of the Communications list.
 pub const PER_PAGE: u64 = 25;
 
-/// Every note and piece of correspondence newest first, cut to the page `requested_offset` lands on:
+/// Keep each filed thread together at its newest message's place in the feed.
+fn group_threads(feed: &[&CommunicationRow]) -> Vec<CommunicationRow> {
+    let mut threads = std::collections::HashMap::<&str, Vec<&CommunicationRow>>::new();
+    for row in feed {
+        if let Some(thread) = row.thread.as_deref() {
+            threads.entry(thread).or_default().push(row);
+        }
+    }
+    let mut grouped = Vec::with_capacity(feed.len());
+    for row in feed {
+        let Some(thread) = row.thread.as_deref() else {
+            grouped.push((*row).clone());
+            continue;
+        };
+        let messages = threads.remove(thread).unwrap_or_default();
+        let total = messages.len();
+        grouped.extend(
+            messages
+                .into_iter()
+                .enumerate()
+                .map(|(index, message)| CommunicationRow {
+                    thread_place: (total > 1).then_some((total - index, total)),
+                    ..message.clone()
+                }),
+        );
+    }
+    grouped
+}
+
+/// Every note and piece of correspondence newest first, with a filed thread's messages kept together, cut to the
+/// page `requested_offset` lands on:
 /// `(that page's entries, the snapped offset, how many entries there are in all)`.
 #[must_use]
 pub fn feed_page(
@@ -145,11 +185,10 @@ pub fn feed_page(
     feed.sort_by(|a, b| b.occurred_at.cmp(&a.occurred_at));
     let total = u64::try_from(feed.len()).unwrap_or(u64::MAX);
     let (offset, _, _) = crate::components::pagination::position(requested_offset, PER_PAGE, total);
-    let page = feed
+    let page = group_threads(&feed)
         .into_iter()
         .skip(usize::try_from(offset).unwrap_or(usize::MAX))
         .take(usize::try_from(PER_PAGE).unwrap_or(usize::MAX))
-        .cloned()
         .collect();
     (page, offset, total)
 }
@@ -355,6 +394,9 @@ fn communication_line(message: &CommunicationRow) -> Element {
                     "aria-haspopup": "dialog",
                     "{subject}"
                 }
+                if let Some((place, total)) = message.thread_place {
+                    span { class: "tag grey", "{place} of {total} in thread" }
+                }
                 if message.meeting_url.is_none() && !snippet.is_empty() {
                     span { class: "inbox-table__preview muted", " — {snippet}" }
                 }
@@ -451,6 +493,8 @@ mod tests {
             summary_shared: false,
             meeting_url: None,
             documents: vec![],
+            thread: None,
+            thread_place: None,
             body: "The client prefers email; do not call.".to_string(),
             occurred_at: "2026-10-30T12:00:00Z".to_string(),
         }
@@ -496,6 +540,7 @@ mod tests {
                 meeting_url: None,
                 documents: vec![("file-id".into(), "Order.pdf".into())],
                 occurred_at: "2026-10-30T09:00:00Z".to_string(),
+                ..CommunicationRow::default()
             }],
             ..LawyerDetailView::default()
         };
@@ -504,6 +549,43 @@ mod tests {
         assert!(html.contains("Email received · Oct 30, 2026"), "{html}");
         assert!(html.contains("clerk@courts.example"), "{html}");
         assert!(html.contains("NEF re D.I. 12"), "{html}");
+    }
+
+    #[test]
+    fn a_filed_thread_stays_together_at_its_newest_message() {
+        let row = |id: &str, day: u8, thread: Option<&str>| CommunicationRow {
+            id: id.into(),
+            channel: "email_inbound".into(),
+            thread: thread.map(Into::into),
+            occurred_at: format!("2026-12-0{day}T12:00:00Z"),
+            ..CommunicationRow::default()
+        };
+        let rows = [
+            row("first", 1, Some("t")),
+            row("other", 2, None),
+            row("reply", 3, Some("t")),
+            row("single", 4, Some("s")),
+        ];
+        let (page, _, total) = feed_page(&[], &rows, 0);
+        assert_eq!(total, 4);
+        let order: Vec<_> = page
+            .iter()
+            .map(|row| (row.id.as_str(), row.thread_place))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                ("single", None),
+                ("reply", Some((2, 2))),
+                ("first", Some((1, 2))),
+                ("other", None),
+            ]
+        );
+        let html = dioxus_ssr::render_element(communications_tab(&LawyerDetailView {
+            communications: page,
+            ..LawyerDetailView::default()
+        }));
+        assert!(html.contains("2 of 2 in thread"), "{html}");
     }
 
     #[test]
@@ -793,6 +875,11 @@ mod server_tests {
             &rows,
             &[raw.clone(), attached, filed],
             &HashMap::from([(author, "Aries Attorney".to_string())]),
+            &HashMap::from([(rows[1].id, uuid::Uuid::from_u128(5))]),
+        );
+        assert_eq!(
+            correspondence[0].thread,
+            Some(uuid::Uuid::from_u128(5).to_string())
         );
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].author_name.as_deref(), Some("Aries Attorney"));

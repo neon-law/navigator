@@ -391,6 +391,8 @@ pub struct InboxThreadPage {
     #[serde(default)]
     pub gmail_draft: Option<GmailDraftView>,
     #[serde(default)]
+    pub filing: Option<crate::inbox_thread_filing::ThreadFilingView>,
+    #[serde(default)]
     pub workspace_conversation: Option<String>,
     #[serde(default)]
     pub work: InboxWorkView,
@@ -1688,7 +1690,20 @@ async fn firm_thread_page(conversation_id: uuid::Uuid) -> Result<InboxThreadPage
         &mut messages,
     )
     .await?;
+    let mut open_projects =
+        store::access::visible_projects(&application_store, Some(actor), role_row.role)
+            .await
+            .map_err(ServerFnError::new)?;
+    open_projects.retain(|project| project.status == "open");
+    let filing = crate::inbox_thread_filing::load(
+        &application_store,
+        actor,
+        &detail,
+        firm_thread_project_options(&open_projects, detail.conversation.firm_id),
+    )
+    .await?;
     Ok(InboxThreadPage {
+        filing,
         gmail_draft: gmail_draft_view(&detail, role_row.role, gmail_archive.is_some()),
         gmail_archive,
         workspace_conversation: Some(conversation_id.to_string()),
@@ -2003,6 +2018,7 @@ async fn project_thread_page(
     Ok(InboxThreadPage {
         gmail_archive: None,
         gmail_draft: None,
+        filing: None,
         workspace_conversation: None,
         work: InboxWorkView::default(),
         mailbox: None,
@@ -2315,6 +2331,7 @@ fn chat_thread(page: &InboxThreadPage) -> Element {
             div { class: "callout warn", role: "alert", "{error}" }
         }
         { action_bar(page) }
+        { crate::inbox_thread_filing::review_card(page.filing.as_ref(), &page.csrf_token) }
         details { class: "inbox-chat__details",
             summary { "Details, filing, and assignment" }
             div { class: "stack",
@@ -3339,12 +3356,14 @@ fn action_bar(page: &InboxThreadPage) -> Element {
                 input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
                 button { class: "nav-btn", r#type: "submit", name: "action", value: "unread", "Mark unread" }
             }
+            { crate::inbox_thread_filing::file_control(page.filing.as_ref()) }
             { gmail_archive_control(page) }
             { gmail_draft_control(page) }
             if let Some(status) = status {
                 span { class: "tag grey", role: "status", "{status}" }
             }
         }
+        { crate::inbox_thread_filing::filed_summary(page.filing.as_ref()) }
     }
 }
 
@@ -3769,6 +3788,7 @@ pub fn inbox_thread_body(page: &InboxThreadPage) -> Element {
                     div { class: "callout warn", role: "alert", style: "margin-bottom:12px", "{error}" }
                 }
                 { action_bar(page) }
+                { crate::inbox_thread_filing::review_card(page.filing.as_ref(), &page.csrf_token) }
                 div { class: "two",
                     div { class: "stack",
                         div { class: "card",
@@ -4268,6 +4288,7 @@ mod tests {
         InboxThreadPage {
             gmail_archive: None,
             gmail_draft: None,
+            filing: None,
             workspace_conversation: None,
             work: InboxWorkView::default(),
             mailbox: None,

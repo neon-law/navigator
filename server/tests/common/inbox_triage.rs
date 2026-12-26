@@ -301,3 +301,91 @@ async fn capture(browser: &fantoccini::Client, state: &str) {
         .unwrap();
     }
 }
+
+#[tokio::test]
+async fn a_lawyer_reviews_and_files_a_whole_thread_once() {
+    let Some(browser) = new_client_or_skip().await else {
+        return;
+    };
+    login_as_lawyer(&browser).await;
+    let db = super::postgres_browser_store().await.expect("local store");
+    let firm = store::firms::firm_id_for_brand_key(&db, "neon")
+        .await
+        .unwrap()
+        .unwrap();
+    let (project_id, _) = super::seed_inbox_filing_review(&db).await;
+    let run = uuid::Uuid::now_v7();
+    let mut conversation = None;
+    for (index, body) in ["Synthetic thread opening.", "Synthetic thread reply."]
+        .into_iter()
+        .enumerate()
+    {
+        let message = store::inbox::ingest_inbound(
+            &db,
+            &store::inbox::IngestInbound {
+                firm_id: firm,
+                brand_key: Some("neon"),
+                interaction_type: None,
+                provider_post_id: None,
+                parent_provider_message_id: None,
+                visibility: None,
+                channel: "email",
+                provider_account: "synthetic-thread@example.com",
+                provider_message_id: &format!("{run}-{index}@example.com"),
+                provider_thread_ref: Some(&run.to_string()),
+                external_address: "thread-sender@example.com",
+                external_name: Some("Synthetic thread sender"),
+                subject: Some("Synthetic thread to file"),
+                body,
+                raw_storage_key: None,
+                source_page: None,
+                source_channel: None,
+                matter_consent: false,
+                promotional_opt_in: false,
+                email_conversation_id: None,
+                attachments: Vec::new(),
+                project_id: None,
+                occurred_at: "2026-12-02T05:00:00Z",
+            },
+        )
+        .await
+        .expect("synthetic thread Message");
+        assert_eq!(
+            *conversation.get_or_insert(message.conversation_id),
+            message.conversation_id
+        );
+    }
+    let page = format!("{}/app/inbox/{}", base_url(), conversation.unwrap());
+    browser.goto(&page).await.unwrap();
+    wait_for_text(&browser, "File to matter", Duration::from_secs(15)).await;
+    browser
+        .execute(
+            "const s = document.querySelector('#inbox-file-project'); s.value = arguments[0]; s.form.submit();",
+            vec![project_id.to_string().into()],
+        )
+        .await
+        .unwrap();
+    wait_for_text(&browser, "Synthetic thread reply.", Duration::from_secs(15)).await;
+    wait_for_text(&browser, "File the listed items", Duration::from_secs(15)).await;
+    capture(&browser, "file-thread-review").await;
+    scroll_and_js_click(&browser, "#inbox-file-review button[type='submit']").await;
+    wait_for_text(&browser, "Filing has started", Duration::from_secs(15)).await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        browser.goto(&page).await.unwrap();
+        let text = browser
+            .find(Locator::Css("body"))
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        if text.contains("2 of 2 items on file") {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{text}");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    capture(&browser, "file-thread-filed").await;
+    browser.close().await.unwrap();
+}

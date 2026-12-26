@@ -190,6 +190,7 @@ pub const POSTGRES_TABLES: &[&str] = &[
     "inbox_triage",
     "inbox_attachment_receipt",
     "inbox_attachment_filing",
+    "inbox_thread_filing",
     "evidence_share",
     "evidence_share_usage",
     "sent_email",

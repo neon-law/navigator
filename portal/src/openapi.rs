@@ -7832,6 +7832,56 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/inbox/file-thread": {
+          "post": {
+            "summary": "Review an email thread against a Project, or file the reviewed list",
+            "description":
+              "The door for `inbox file`. Without `approval` the response lists every Message and \\
+               attachment in the Conversation with its state for the Project (`on_file`, `not_filed`, \\
+               `filed_elsewhere`, `not_fileable`) and a `revision` naming that list; nothing is \\
+               written. With `approval` the listed items still unfiled are approved once and queued \\
+               as internal Communications and documents, and the list is returned again. A list that \\
+               changed since the review is refused. A Message that arrives after the review is not \\
+               covered. Repeating the call files nothing twice. No Message body is returned.",
+            "requestBody": {
+              "required": true,
+              "content": { "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["conversation", "project"],
+                  "properties": {
+                    "conversation": { "type": "string", "format": "uuid" },
+                    "project": { "type": "string", "description": "Project code" },
+                    "approval": {
+                      "type": "object",
+                      "required": ["review_revision", "messages"],
+                      "properties": {
+                        "review_revision": { "type": "string" },
+                        "messages": { "type": "array", "items": { "type": "string", "format": "uuid" } },
+                        "kinds": { "type": "array", "items": {
+                          "type": "object",
+                          "required": ["message_id", "position", "kind"],
+                          "properties": {
+                            "message_id": { "type": "string", "format": "uuid" },
+                            "position": { "type": "integer" },
+                            "kind": { "type": "string", "description": "Asset-lane kind for one attachment" }
+                          }
+                        } }
+                      }
+                    }
+                  }
+                }
+              } }
+            },
+            "responses": {
+              "200": { "description": "The thread's items and their filing state", "content": { "application/json": { "schema": { "type": "object" } } } },
+              "400": { "description": "The list changed, an attachment has no document kind, or the filing worker is unavailable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "401": { "description": "No authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "403": { "description": "Authenticated caller is not lawyer tier", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "404": { "description": "No such Conversation or Project, or out of scope", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+            }
+          }
+        },
         "/app/api/inbox/attachment": {
           "post": {
             "summary": "Download one of a message's attachments",

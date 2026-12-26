@@ -95,6 +95,24 @@ pub enum InboxAction {
         #[arg(long)]
         host: Option<String>,
     },
+    /// List an email thread's messages and attachments with their filing
+    /// state on a matter; with --confirm, file the ones not yet on file.
+    File {
+        /// Inbox conversation id: the last part of the thread's address.
+        conversation: Uuid,
+        /// Code of the matter to file to.
+        #[arg(long)]
+        project: String,
+        /// The review revision the list printed. Files exactly that list.
+        #[arg(long)]
+        confirm: Option<String>,
+        /// Document kind for the attachments still to file.
+        #[arg(long, requires = "confirm", value_parser = crate::parse_asset_kind)]
+        kind: Option<String>,
+        /// Navigator host. Defaults to host in navigator.yaml.
+        #[arg(long)]
+        host: Option<String>,
+    },
     /// Write one message's attachments into a directory; records nothing.
     Attachments {
         /// Inbox message id from `navigator inbox list`.
@@ -194,6 +212,22 @@ async fn run_inner(action: InboxAction) -> Result<()> {
                     .or_else(|| gmail.is_some().then_some(Archive::Gmail)),
                 kind.as_deref(),
                 dir.as_deref(),
+                host.as_deref(),
+            )
+            .await
+        }
+        InboxAction::File {
+            conversation,
+            project,
+            confirm,
+            kind,
+            host,
+        } => {
+            file_thread(
+                conversation,
+                &project,
+                confirm.as_deref(),
+                kind.as_deref(),
                 host.as_deref(),
             )
             .await
@@ -636,6 +670,127 @@ async fn door_text(
         return Err(anyhow!("inbox {verb} refused: {status} {text}"));
     }
     Ok(text)
+}
+
+/// An email thread's items and their state on one matter, as the door
+/// serves them.
+#[derive(Debug, Deserialize)]
+struct ThreadReview {
+    revision: String,
+    messages: Vec<ThreadMessage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ThreadMessage {
+    message_id: Uuid,
+    direction: String,
+    occurred_at: String,
+    state: String,
+    attachments: Vec<ThreadAttachment>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ThreadAttachment {
+    position: i64,
+    filename: String,
+    state: String,
+}
+
+const NOT_FILED: &str = "not_filed";
+
+impl ThreadReview {
+    fn attachments(&self) -> impl Iterator<Item = (&ThreadMessage, &ThreadAttachment)> {
+        self.messages.iter().flat_map(|message| {
+            message
+                .attachments
+                .iter()
+                .map(move |attachment| (message, attachment))
+        })
+    }
+
+    fn unfiled(&self) -> bool {
+        self.messages
+            .iter()
+            .any(|message| message.state == NOT_FILED)
+            || self
+                .attachments()
+                .any(|(_, attachment)| attachment.state == NOT_FILED)
+    }
+}
+
+fn print_thread(review: &ThreadReview) {
+    for message in &review.messages {
+        println!(
+            "Message      {}\t{}\t{}\t{}",
+            message.message_id,
+            message.occurred_at,
+            message.direction,
+            message.state.replace('_', " ")
+        );
+        for attachment in &message.attachments {
+            println!(
+                "Attachment   {}\t{}",
+                attachment.filename,
+                attachment.state.replace('_', " ")
+            );
+        }
+    }
+    println!("Revision     {}", review.revision);
+}
+
+/// Print the thread's list, or file it when `confirm` still names it.
+async fn file_thread(
+    conversation: Uuid,
+    project: &str,
+    confirm: Option<&str>,
+    kind: Option<&str>,
+    host: Option<&str>,
+) -> Result<()> {
+    let (base, token) = crate::remote::resolve(host)?;
+    let client = reqwest::Client::new();
+    let call = |body: serde_json::Value| {
+        let request = client
+            .post(format!("{base}/app/api/inbox/file-thread"))
+            .bearer_auth(&token)
+            .json(&body);
+        async move {
+            let contexts = ["call the file-thread door", "read the file-thread response"];
+            let text = door_text(request, "file", contexts).await?;
+            serde_json::from_str::<ThreadReview>(&text).context("parse the thread's filing list")
+        }
+    };
+    let mut body = serde_json::json!({ "conversation": conversation, "project": project });
+    let review = call(body.clone()).await?;
+    let Some(confirm) = confirm else {
+        print_thread(&review);
+        if review.unfiled() {
+            println!(
+                "Next         navigator inbox file {conversation} --project {project} --confirm {}",
+                review.revision
+            );
+        }
+        return Ok(());
+    };
+    anyhow::ensure!(
+        confirm == review.revision,
+        "the thread changed since that list was printed; run the command without --confirm and review it again"
+    );
+    let mut kinds = Vec::new();
+    for (message, attachment) in review.attachments() {
+        if let Some(kind) = kind.filter(|_| attachment.state == NOT_FILED) {
+            kinds.push(serde_json::json!({
+                "message_id": message.message_id, "position": attachment.position, "kind": kind,
+            }));
+        }
+    }
+    body["approval"] = serde_json::json!({
+        "review_revision": review.revision,
+        "messages": review.messages.iter().map(|message| message.message_id).collect::<Vec<_>>(),
+        "kinds": kinds,
+    });
+    print_thread(&call(body).await?);
+    println!("Filing has started. Run the command without --confirm to check it.");
+    Ok(())
 }
 
 /// Fetch the plan's attachments and write them into `dir`. Every name and

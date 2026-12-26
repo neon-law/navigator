@@ -255,6 +255,61 @@ pub async fn record_gmail_archive(
     Ok(())
 }
 
+/// Every Project in the Conversation's Firm whose active Communications hold
+/// this Message: filed from the Inbox, from the original email, or from
+/// another mailbox's copy with the same Message-ID or original SHA-256.
+pub(crate) async fn filed_projects(
+    conversation: &Conversation,
+    message: &Message,
+) -> Result<Vec<Uuid>, InboxError> {
+    let pg = inbox_authority().await?;
+    let provider_id = message
+        .provider_message_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let sha256 = message
+        .raw_storage_key
+        .as_deref()
+        .and_then(|key| key.rsplit('/').next()?.strip_suffix(".eml"))
+        .filter(|digest| digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()));
+    let copies: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        "SELECT m.id, m.communication_id FROM message m
+         JOIN inbox_conversation c ON c.id = m.conversation_id
+         WHERE c.firm_id = $1
+           AND (m.id = $2 OR m.provider_message_id = $3 OR m.raw_storage_key LIKE '%/' || $4 || '.eml')",
+    )
+    .bind(conversation.firm_id)
+    .bind(message.id)
+    .bind(provider_id)
+    .bind(sha256)
+    .fetch_all(pg.pool())
+    .await
+    .map_err(|error| InboxError::Db(error.to_string()))?;
+    let communications: Vec<Uuid> = copies.iter().filter_map(|(_, id)| *id).collect();
+    let mut sources: Vec<String> = copies.iter().map(|(id, _)| format!("inbox:{id}")).collect();
+    if let Some(id) = provider_id {
+        sources.push(format!("eml:{id}"));
+        sources.push(format!("gmail:{id}"));
+        sources.push(format!("gmail:{}:{id}", conversation.provider_account));
+    }
+    sqlx::query_scalar(
+        "SELECT DISTINCT c.project_id FROM communication c
+         JOIN project p ON p.id = c.project_id
+         LEFT JOIN asset a ON a.id = c.asset_id
+         WHERE p.firm_id = $1 AND c.retired_at IS NULL
+           AND (c.id = ANY($2) OR c.source_ref = ANY($3) OR c.gmail_source_ref = ANY($3)
+                OR a.sha256_hex = $4)",
+    )
+    .bind(conversation.firm_id)
+    .bind(communications)
+    .bind(sources)
+    .bind(sha256)
+    .fetch_all(pg.pool())
+    .await
+    .map_err(|error| InboxError::Db(error.to_string()))
+}
+
 /// The Project of an active filing that already holds this original.
 ///
 /// Looks up the RFC 5322 Message-ID, then the original SHA-256, against

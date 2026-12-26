@@ -1745,6 +1745,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "POST",
+            "/app/api/inbox/file-thread",
+            post(crate::inbox_thread_filing::file_thread),
+        ),
+        (
+            "POST",
             "/app/api/conflicts/check",
             post(crate::conflict_check_api::check),
         ),

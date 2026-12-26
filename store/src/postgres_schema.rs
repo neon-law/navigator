@@ -1668,6 +1668,7 @@ mod tests {
             ("20261226190000_invoice_debit.sql", include_str!("../postgres/migrations/20261226190000_invoice_debit.sql")),
             ("20261226193000_project_calendar_snapshot.sql", include_str!("../postgres/migrations/20261226193000_project_calendar_snapshot.sql")),
             ("20261226200000_inbox_message_note.sql", include_str!("../postgres/migrations/20261226200000_inbox_message_note.sql")),
+            ("20261226210000_inbox_thread_filing.sql", include_str!("../postgres/migrations/20261226210000_inbox_thread_filing.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

@@ -16,6 +16,7 @@ use super::PostgresDb;
 use crate::application_store::ApplicationStore;
 use crate::firms::{self, NewFirm};
 use crate::inbox::{channel, delivery, direction, notes, purpose, InboxError, IngestInbound};
+use crate::inbox_triage::thread;
 use crate::persons::{self, NewPerson, Role};
 use crate::postgres::fixtures::{connect, fresh_schema};
 use crate::projects::{self, NewProject};
@@ -7244,4 +7245,515 @@ fn a_sender_nobody_resolved_leaves_the_message_in_the_inbox() {
             reason: LeftReason::NoSenderPerson
         }
     );
+}
+
+struct FiledThread {
+    f: Fixture,
+    conversation: Uuid,
+    messages: Vec<Uuid>,
+}
+
+async fn deliver(f: &Fixture, mailbox: Uuid, id: &str, key: Option<&str>, at: &str) -> Uuid {
+    let mut email = inbound(
+        f.firm,
+        channel::EMAIL,
+        "owner@example.com",
+        id,
+        "sender@example.com",
+    );
+    email.provider_thread_ref = Some("filed-thread");
+    email.raw_storage_key = key;
+    email.occurred_at = at;
+    pg_inbox::ingest_mailbox_on(&f.pg, &f.db, &email, mailbox, None, &[])
+        .await
+        .unwrap()
+        .message_id
+}
+
+async fn owner_mailbox(f: &Fixture) -> Uuid {
+    sqlx::query("UPDATE person SET email_confirmed = true WHERE id = $1")
+        .bind(f.owner)
+        .execute(f.pg.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO person_firm_role (person_id, firm_id, membership) VALUES ($1, $2, 'lawyer')",
+    )
+    .bind(f.owner)
+    .bind(f.firm)
+    .execute(f.pg.pool())
+    .await
+    .unwrap();
+    crate::inbox::mailboxes::ensure_personal_mailbox(&f.db, f.owner, f.firm, "owner@example.com")
+        .await
+        .unwrap()
+        .id
+}
+
+async fn join_project(f: &Fixture, project: Uuid) {
+    projects::add_participation(
+        &f.db,
+        project,
+        f.owner,
+        projects::participation_for_role(Role::Owner),
+    )
+    .await
+    .unwrap();
+}
+
+/// A two-Message thread in the Owner's personal mailbox. The first Message
+/// has one attachment; the Owner and the lawyer are both on the Project.
+async fn personal_thread() -> (FiledThread, Uuid) {
+    let f = fixture().await;
+    let pg = f.pg.clone();
+    PostgresDb::with_test_db(pg, seed_personal_thread(f)).await
+}
+
+async fn seed_personal_thread(f: Fixture) -> (FiledThread, Uuid) {
+    let mailbox = owner_mailbox(&f).await;
+    join_project(&f, f.project).await;
+    let first = deliver(
+        &f,
+        mailbox,
+        "thread-1@example.com",
+        None,
+        "2026-12-01T00:00:00Z",
+    )
+    .await;
+    let second = deliver(
+        &f,
+        mailbox,
+        "thread-2@example.com",
+        None,
+        "2026-12-02T00:00:00Z",
+    )
+    .await;
+    let directory = tempfile::tempdir().unwrap();
+    let storage: Arc<dyn cloud::StorageService> =
+        Arc::new(cloud::FsStorage::new(directory.path()).await.unwrap());
+    let attachment = crate::inbox::ingest_attachment_on(
+        &f.pg,
+        &f.db,
+        &storage,
+        f.firm,
+        None,
+        "notice.txt",
+        "text/plain",
+        b"synthetic notice",
+    )
+    .await
+    .unwrap();
+    pg_inbox::link_message_assets_on(&f.pg, f.firm, first, &[attachment])
+        .await
+        .unwrap();
+    let conversation = crate::inbox::message_by_id(&f.db, first)
+        .await
+        .unwrap()
+        .unwrap()
+        .conversation_id;
+    (
+        FiledThread {
+            f,
+            conversation,
+            messages: vec![first, second],
+        },
+        mailbox,
+    )
+}
+
+fn confirm(
+    conversation_id: Uuid,
+    review: &thread::ThreadReview,
+    kind: Option<&str>,
+) -> thread::ThreadApproval {
+    thread::ThreadApproval {
+        conversation_id,
+        project_id: review.project_id,
+        review_revision: review.revision.clone(),
+        messages: review.messages.iter().map(|m| m.message_id).collect(),
+        kinds: kind
+            .map(|kind| thread::AttachmentKind {
+                message_id: review.messages[0].message_id,
+                position: 0,
+                kind: kind.into(),
+            })
+            .into_iter()
+            .collect(),
+    }
+}
+
+fn message_states(review: &thread::ThreadReview) -> Vec<thread::ItemState> {
+    review
+        .messages
+        .iter()
+        .map(|message| message.state)
+        .collect()
+}
+
+/// Filing is confirmed once, survives an interruption, files nothing twice,
+/// and leaves a Message that arrived after the review for a new confirmation.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn one_confirmation_files_the_listed_thread_and_a_retry_finishes_it() {
+    use thread::ItemState::{NotFiled, OnFile};
+    let (thread_fixture, mailbox) = personal_thread().await;
+    let FiledThread {
+        f,
+        conversation,
+        messages,
+    } = thread_fixture;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let review = thread::review(&f.db, f.owner, conversation, f.project)
+            .await
+            .unwrap();
+        assert_eq!(message_states(&review), [NotFiled, NotFiled]);
+        assert_eq!(review.messages[0].attachments[0].state, NotFiled);
+
+        for kind in [None, Some("not-a-kind")] {
+            assert!(matches!(
+                thread::approve(&f.db, f.owner, &confirm(conversation, &review, kind), true).await,
+                Err(InboxError::Invalid(reason)) if reason.contains("notice.txt")
+            ));
+        }
+
+        let late = deliver(
+            &f,
+            mailbox,
+            "thread-3@example.com",
+            None,
+            "2026-12-03T00:00:00Z",
+        )
+        .await;
+        let approval = confirm(conversation, &review, Some("letter"));
+        let filings = thread::approve(&f.db, f.owner, &approval, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            filings
+                .iter()
+                .map(|filing| filing.message_id)
+                .collect::<Vec<_>>(),
+            messages
+        );
+
+        // The worker files the first Message, then stops.
+        crate::inbox_triage::file_approved_message(&f.db, &filings[0])
+            .await
+            .unwrap();
+        let halfway = thread::review(&f.db, f.owner, conversation, f.project)
+            .await
+            .unwrap();
+        assert_eq!(message_states(&halfway), [OnFile, NotFiled, NotFiled]);
+
+        // The same confirmation finishes only what is still unfiled.
+        let retry = thread::approve(&f.db, f.owner, &approval, true)
+            .await
+            .unwrap();
+        assert_eq!(retry.len(), 1);
+        assert_ne!(retry[0].review_revision, filings[1].review_revision);
+        crate::inbox_triage::file_approved_message(&f.db, &retry[0])
+            .await
+            .unwrap();
+        let done = thread::review(&f.db, f.owner, conversation, f.project)
+            .await
+            .unwrap();
+        assert_eq!(message_states(&done), [OnFile, OnFile, NotFiled]);
+        assert_eq!(done.messages[2].message_id, late);
+        assert!(thread::approve(&f.db, f.owner, &approval, false)
+            .await
+            .unwrap()
+            .is_empty());
+
+        let jobs = crate::inbox_triage::pending_attachment_filings(10)
+            .await
+            .unwrap();
+        assert_eq!(jobs.len(), 1);
+        let filed = crate::communications::for_project(&f.db, f.project)
+            .await
+            .unwrap();
+        assert_eq!(filed.len(), 2);
+        assert!(filed
+            .iter()
+            .all(|row| row.direction == crate::communications::direction::INTERNAL));
+        let threads = crate::communications::inbox_threads(f.project)
+            .await
+            .unwrap();
+        assert!(filed.iter().all(|row| threads[&row.id] == conversation));
+        assert_eq!(threads.len(), 2);
+
+        // A participant without the mailbox sees the filed Messages only.
+        assert!(crate::inbox::intake_detail(&f.db, f.lawyer, conversation)
+            .await
+            .is_err());
+        assert!(crate::inbox::list_project(&f.db, f.lawyer, f.project)
+            .await
+            .unwrap()
+            .is_empty());
+
+        let row = crate::inbox::conversation_by_id(&f.db, conversation)
+            .await
+            .unwrap()
+            .unwrap();
+        let progress = thread::progress(&f.db, f.owner, &row).await.unwrap();
+        assert_eq!(progress.len(), 1);
+        assert_eq!((progress[0].on_file, progress[0].total), (2, 4));
+
+        let recorded: Vec<(Uuid, String, serde_json::Value)> = sqlx::query_as(
+            "SELECT project_id, review_revision, items FROM inbox_thread_filing ORDER BY id",
+        )
+        .fetch_all(f.pg.pool())
+        .await
+        .unwrap();
+        assert_eq!(recorded.len(), 3);
+        assert_eq!(
+            (recorded[0].0, &recorded[0].1),
+            (f.project, &review.revision)
+        );
+        assert_eq!(recorded[0].2["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(recorded[0].2["kinds"][0]["kind"], "letter");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_person_outside_the_project_or_a_changed_list_cannot_file_a_thread() {
+    let (
+        FiledThread {
+            f, conversation, ..
+        },
+        _,
+    ) = personal_thread().await;
+    let other = seed_project(&f.pg, &f.db, f.entity, f.firm, "beta-matter", "Beta Matter").await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let outsider = persons::create(
+            &f.db,
+            &NewPerson::with_role("Synthetic Clerk", "file-clerk@example.test", Role::Clerk),
+        )
+        .await
+        .unwrap()
+        .id;
+        for actor in [outsider, f.lawyer] {
+            assert!(matches!(
+                thread::review(&f.db, actor, conversation, f.project).await,
+                Err(InboxError::Denied | InboxError::NotFound)
+            ));
+        }
+        let review = thread::review(&f.db, f.owner, conversation, f.project)
+            .await
+            .unwrap();
+        let mut stale = confirm(conversation, &review, Some("letter"));
+        stale.messages.pop();
+        assert!(matches!(
+            thread::approve(&f.db, f.owner, &stale, true).await,
+            Err(InboxError::Invalid(reason)) if reason.contains("Review it again")
+        ));
+
+        // A thread proposed for one Project can be filed to another.
+        let approval = confirm(conversation, &review, None);
+        thread::approve(&f.db, f.owner, &approval, false)
+            .await
+            .unwrap();
+        join_project(&f, other).await;
+        let moved = thread::review(&f.db, f.owner, conversation, other)
+            .await
+            .unwrap();
+        let filings = thread::approve(&f.db, f.owner, &confirm(conversation, &moved, None), false)
+            .await
+            .unwrap();
+        for filing in &filings {
+            assert_eq!(filing.project_id, other);
+            crate::inbox_triage::file_approved_message(&f.db, filing)
+                .await
+                .unwrap();
+        }
+        let elsewhere = thread::review(&f.db, f.owner, conversation, f.project)
+            .await
+            .unwrap();
+        assert_eq!(
+            message_states(&elsewhere),
+            [thread::ItemState::FiledElsewhere; 2]
+        );
+        let row = crate::inbox::conversation_by_id(&f.db, conversation)
+            .await
+            .unwrap()
+            .unwrap();
+        sqlx::query("DELETE FROM person_project_role WHERE project_id = $1 AND person_id = $2")
+            .bind(other)
+            .bind(f.owner)
+            .execute(f.pg.pool())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE person SET role = 'lawyer' WHERE id = $1")
+            .bind(f.owner)
+            .execute(f.pg.pool())
+            .await
+            .unwrap();
+        assert!(thread::progress(&f.db, f.owner, &row)
+            .await
+            .unwrap()
+            .is_empty());
+    })
+    .await;
+}
+
+/// Mail already on the Project from its original email is recognized by
+/// Message-ID, and by SHA-256 when another copy carries a different id.
+#[tokio::test]
+async fn a_thread_message_already_on_file_by_message_id_or_sha256_is_skipped() {
+    let f = fixture().await;
+    let digest = "a".repeat(64);
+    let key = format!("mail/{digest}.eml");
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let mailbox = owner_mailbox(&f).await;
+        join_project(&f, f.project).await;
+        let by_id = deliver(
+            &f,
+            mailbox,
+            "known@example.com",
+            None,
+            "2026-12-01T00:00:00Z",
+        )
+        .await;
+        deliver(
+            &f,
+            mailbox,
+            "copy@example.com",
+            Some(&key),
+            "2026-12-02T00:00:00Z",
+        )
+        .await;
+        let mut original = inbound(
+            f.firm,
+            channel::EMAIL,
+            "intake@example.com",
+            "original@example.com",
+            "sender@example.com",
+        );
+        original.raw_storage_key = Some(&key);
+        let original = pg_inbox::ingest_inbound_on(&f.pg, &f.db, &original)
+            .await
+            .unwrap();
+        let filed_copy = format!("inbox:{}", original.message_id);
+        for source_ref in ["eml:known@example.com", &filed_copy] {
+            crate::communications::ingest(
+                &f.db,
+                &crate::communications::IngestArgs {
+                    project_id: f.project,
+                    channel: crate::communications::channel::EMAIL_INBOUND,
+                    direction: crate::communications::direction::INBOUND,
+                    author_person_id: None,
+                    counterparty: Some("sender@example.com"),
+                    subject: None,
+                    body: "Synthetic original",
+                    source_ref: Some(source_ref),
+                    asset_id: None,
+                    occurred_at: "2026-12-01T00:00:00Z",
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let conversation = crate::inbox::message_by_id(&f.db, by_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .conversation_id;
+        let review = thread::review(&f.db, f.owner, conversation, f.project)
+            .await
+            .unwrap();
+        assert_eq!(message_states(&review), [thread::ItemState::OnFile; 2]);
+        assert!(
+            thread::approve(&f.db, f.owner, &confirm(conversation, &review, None), true)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    })
+    .await;
+}
+
+/// Internal notes stay off the list, an unsent reply cannot be filed, and an
+/// attachment already on the Project needs no document kind.
+#[tokio::test]
+async fn a_thread_review_skips_notes_and_what_is_already_on_the_project() {
+    use thread::ItemState::{NotFileable, NotFiled, OnFile};
+    let (thread_fixture, mailbox) = personal_thread().await;
+    let FiledThread {
+        f,
+        conversation,
+        messages,
+    } = thread_fixture;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let note = deliver(
+            &f,
+            mailbox,
+            "thread-note@example.com",
+            None,
+            "2026-12-03T00:00:00Z",
+        )
+        .await;
+        for (id, direction) in [(note, "internal"), (messages[1], "outbound")] {
+            sqlx::query(
+                "UPDATE message SET direction = $2, delivery_state = 'queued' WHERE id = $1",
+            )
+            .bind(id)
+            .bind(direction)
+            .execute(f.pg.pool())
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "UPDATE asset SET project_id = $2, source_message_id = $3
+             WHERE id = (SELECT asset_id FROM inbox_message_asset WHERE message_id = $1)",
+        )
+        .bind(messages[0])
+        .bind(f.project)
+        .bind(messages[0].to_string())
+        .execute(f.pg.pool())
+        .await
+        .unwrap();
+        let review = thread::review(&f.db, f.owner, conversation, f.project)
+            .await
+            .unwrap();
+        assert_eq!(message_states(&review), [NotFiled, NotFileable]);
+        assert_eq!(review.messages[0].attachments[0].state, OnFile);
+        let approval = confirm(conversation, &review, None);
+        hide_table(&f.pg, "inbox_thread_filing").await;
+        assert!(matches!(
+            thread::approve(&f.db, f.owner, &approval, true).await,
+            Err(InboxError::Db(_))
+        ));
+        restore_table(&f.pg, "inbox_thread_filing").await;
+        let filings = thread::approve(&f.db, f.owner, &approval, true)
+            .await
+            .unwrap();
+        assert_eq!(filings.len(), 1);
+        assert_eq!(filings[0].message_id, messages[0]);
+
+        let row = crate::inbox::conversation_by_id(&f.db, conversation)
+            .await
+            .unwrap()
+            .unwrap();
+        let message = crate::inbox::message_by_id(&f.db, messages[0])
+            .await
+            .unwrap()
+            .unwrap();
+        sqlx::query("ALTER TABLE asset RENAME COLUMN source_message_id TO hidden_source")
+            .execute(f.pg.pool())
+            .await
+            .unwrap();
+        assert!(matches!(
+            thread::review(&f.db, f.owner, conversation, f.project).await,
+            Err(InboxError::Db(_))
+        ));
+        for table in ["message", "communication"] {
+            hide_table(&f.pg, table).await;
+            assert!(matches!(
+                crate::inbox::filing::filed_projects(&row, &message).await,
+                Err(InboxError::Db(_))
+            ));
+            restore_table(&f.pg, table).await;
+        }
+    })
+    .await;
 }
