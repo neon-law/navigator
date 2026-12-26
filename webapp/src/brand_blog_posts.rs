@@ -964,7 +964,7 @@ fn calendar_brand_filter(page: &BlogCatalogPage) -> Element {
         form { method: "get", action: SOCIAL_CALENDAR_PATH, class: "filters",
             input { r#type: "hidden", name: "month", value: "{page.calendar.month}" }
             label { r#for: "publishing-calendar-brand", "Brand" }
-            select { id: "publishing-calendar-brand", class: "field nav-select", name: "brand_key",
+            select { id: "publishing-calendar-brand", class: "nav-select field", name: "brand_key",
                 if page.brands.len() > 1 {
                     option { value: "", selected: page.brand_filter.is_none(), "All Brands" }
                 }
@@ -975,7 +975,7 @@ fn calendar_brand_filter(page: &BlogCatalogPage) -> Element {
                 }
             }
             if page.brands.len() > 1 {
-                button { class: "btn sm", r#type: "submit", "Apply" }
+                button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Apply" }
             }
             span { class: "grow" }
             {reconciler_note()}
