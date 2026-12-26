@@ -7592,8 +7592,20 @@ async fn adopt_envelope(
         .map_err(internal)?;
     validate(&envelope)?;
     let envelope_id = input.envelope_id;
-    let notation =
+    let (notation, bindings) =
         resolve_adoption_notation(&state, provider, &project, client, &envelope, input).await?;
+    if let (Some(account), Some(signers)) = (provider.account_uuid(), bindings) {
+        use store::signatures::seal::{self, SignerPlan};
+
+        seal::save(
+            state.storage.as_ref(),
+            notation.id,
+            envelope_id,
+            &SignerPlan { account, signers },
+        )
+        .await
+        .map_err(internal)?;
+    }
     reconcile(db, &state.storage, provider, notation.id, &envelope).await?;
     if notation.superseded_at.is_some() {
         // A replacement envelope for a voided or deleted one: the Notation
@@ -7658,7 +7670,13 @@ async fn resolve_adoption_notation(
     client: Uuid,
     envelope: &crate::signature::ExternalEnvelope,
     input: AdoptEnvelopeRequest,
-) -> Result<store::notations::Notation, ApiError> {
+) -> Result<
+    (
+        store::notations::Notation,
+        Option<Vec<store::signatures::seal::SignerBinding>>,
+    ),
+    ApiError,
+> {
     use crate::signature_adoption::internal;
     use store::signatures::SignatureProvider::DocuSign;
 
@@ -7668,7 +7686,7 @@ async fn resolve_adoption_notation(
     let linked = store::signatures::by_provider(db, DocuSign, &envelope_key)
         .await
         .map_err(internal)?;
-    let linked_notation = if let Some(signature) = linked {
+    let (linked_notation, bindings) = if let Some(signature) = linked {
         let notation = store::notations::find_by_id(db, signature.notation_id)
             .await?
             .filter(|notation| notation.project_id == id && notation.person_id == client)
@@ -7683,9 +7701,9 @@ async fn resolve_adoption_notation(
                 "This envelope is already linked to another Notation",
             ));
         }
-        Some(notation)
+        (Some(notation), None)
     } else {
-        crate::signature_adoption::require_current_signers(
+        let bindings = crate::signature_adoption::require_current_signers(
             db,
             id,
             client,
@@ -7694,7 +7712,7 @@ async fn resolve_adoption_notation(
             (&input.template_code, &input.source),
         )
         .await?;
-        None
+        (None, Some(bindings))
     };
 
     let draft = store::template_source::persist_contents(
@@ -7713,7 +7731,7 @@ async fn resolve_adoption_notation(
                 "This envelope is already linked to another Draft version",
             ));
         }
-        return Ok(notation);
+        return Ok((notation, bindings));
     }
     if let Some(existing) =
         store::notations::find_by_project_template_person(db, id, draft.template.id, client).await?
@@ -7728,15 +7746,16 @@ async fn resolve_adoption_notation(
                 ));
             }
             // Recording the replaced envelope's void may have superseded it.
-            return Ok(store::notations::find_by_id(db, existing.id)
+            let notation = store::notations::find_by_id(db, existing.id)
                 .await?
-                .unwrap_or(existing));
+                .unwrap_or(existing);
+            return Ok((notation, bindings));
         }
-        return Ok(existing);
+        return Ok((existing, bindings));
     }
     let new = store::notations::NewNotation::new(draft.template.id, client, id, "END")
         .with_entity(project.entity_id);
-    Ok(store::notations::create(db, &new).await?)
+    Ok((store::notations::create(db, &new).await?, bindings))
 }
 
 /// Request body for `POST /app/api/notations/{id}/answers` — answer the

@@ -66,6 +66,8 @@ pub struct Instrument {
     /// Each signature request's signer by name, parallel to `signatures`;
     /// empty when the request names no signer.
     pub signer_names: Vec<String>,
+    /// Verified views keyed by their exact Signature records.
+    pub signature_seals: HashMap<Uuid, crate::components::SignatureSealData>,
     /// The latest contract review, read only for the lawyer lens.
     pub review: Option<store::contract_reviews::ContractReview>,
 }
@@ -352,6 +354,7 @@ pub async fn load(
             agreed_terms: drafting.agreed_terms,
             signatures,
             signer_names,
+            signature_seals: HashMap::new(),
             review,
             notarizations: store::notarizations::for_notation(application_store, notation.id)
                 .await
@@ -400,6 +403,7 @@ pub struct OnPage<'a> {
     pub draft: Option<&'a str>,
     /// Whether this lens of the page shows `notation_document`.
     pub document_on_page: bool,
+    pub signature_tracker_on_page: bool,
 }
 
 /// The Notation `notation_document` shows: the newest whose Draft code the
@@ -444,7 +448,35 @@ pub async fn load_sections(
     use super::estate::{derive, EstateViews};
 
     let lawyer = cx.lens == super::PageLens::Lawyer;
-    let instruments = load(application_store, storage, project.id, lawyer).await?;
+    let mut instruments = load(application_store, storage, project.id, lawyer).await?;
+    if let Some(storage) = storage.filter(|_| on_page.signature_tracker_on_page) {
+        for instrument in &mut instruments {
+            if instrument.signatures.is_empty()
+                || !lawyer
+                    && rules::kind::Kind::parse(&instrument.kind)
+                        .is_some_and(|kind| !kind.is_client_visible())
+            {
+                continue;
+            }
+            if let Ok(Some(notation)) =
+                store::notations::find_by_id(application_store, instrument.id).await
+            {
+                for signature in &instrument.signatures {
+                    if let Some(seal) = crate::signature_seal_evidence::for_signature(
+                        application_store,
+                        storage.as_ref(),
+                        &notation,
+                        signature,
+                        lawyer,
+                    )
+                    .await
+                    {
+                        instrument.signature_seals.insert(signature.id, seal);
+                    }
+                }
+            }
+        }
+    }
     let records = ModuleRecords::load(application_store, project.id, lawyer).await?;
     let name = |party: &store::project_references::Party| records.name(party);
     cx.estate = EstateViews {

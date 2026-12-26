@@ -248,6 +248,33 @@ pub async fn for_project(
     Ok(rows.into_iter().map(|row| row.0).collect())
 }
 
+/// The unique Firm-account observation for the Signature on this Notation.
+/// The same envelope ID observed under different accounts cannot attest it.
+pub async fn for_signature_seal(
+    db: &PostgresDb,
+    notation: Uuid,
+    envelope: Uuid,
+) -> Result<Option<(Uuid, ExternalEnvelope)>, sqlx::Error> {
+    let mut rows: Vec<(Uuid, Json<ExternalEnvelope>)> = sqlx::query_as(
+        "SELECT e.account_id, e.evidence
+         FROM signature s
+         JOIN notation n ON n.id=s.notation_id
+         JOIN project p ON p.id=n.project_id
+         JOIN project_envelope e ON e.project_id=p.id AND e.firm_id=p.firm_id
+         WHERE n.id=$1 AND e.envelope_id=$2
+           AND s.provider='docusign' AND s.provider_id=e.envelope_id::text
+         LIMIT 2",
+    )
+    .bind(notation)
+    .bind(envelope)
+    .fetch_all(db.pool())
+    .await?;
+    Ok((rows.len() == 1)
+        .then(|| rows.pop())
+        .flatten()
+        .map(|(account, evidence)| (account, evidence.0)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

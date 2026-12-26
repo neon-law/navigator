@@ -77,6 +77,8 @@ pub enum SealRole {
     Firm,
     /// Any other signer: a witness, a notary, the other side.
     ThirdParty,
+    /// The provider recorded who signed; a declared role cannot be verified.
+    Unclassified,
 }
 
 impl SealRole {
@@ -87,6 +89,7 @@ impl SealRole {
             Self::Client => "client",
             Self::Firm => "firm",
             Self::ThirdParty => "third party",
+            Self::Unclassified => "role unrecorded",
         }
     }
 }
@@ -99,11 +102,25 @@ pub struct SealSigner {
     pub name: String,
     /// The signer's role on the envelope.
     pub role: SealRole,
+    /// The declared name of a third-party role.
+    #[serde(default)]
+    pub role_label: Option<String>,
+    /// The provider's mailbox, shown to the Firm reader.
+    #[serde(default)]
+    pub email: Option<String>,
     /// The signing attorney's bar number — the Firm role's line only.
     pub bar_number: Option<String>,
     /// When this signer signed, as the provider stamped it (an RFC 3339
     /// string; its offset is the time zone a reader sees).
     pub signed_at: Option<String>,
+}
+
+impl SealSigner {
+    fn label(&self) -> &str {
+        self.role_label
+            .as_deref()
+            .unwrap_or_else(|| self.role.label())
+    }
 }
 
 /// The seal's data: what the webhook recorded and archived, or what the
@@ -162,14 +179,17 @@ pub fn provider_label(provider: &str) -> &str {
 /// provider reported one for this signer.
 fn signer_line(signer: &SealSigner) -> Element {
     let role = match (&signer.role, &signer.bar_number) {
-        (SealRole::Firm, Some(bar)) => format!("{}, Bar No. {bar}", signer.role.label()),
-        (role, _) => role.label().to_string(),
+        (SealRole::Firm, Some(bar)) => format!("{}, Bar No. {bar}", signer.label()),
+        _ => signer.label().to_string(),
     };
     rsx! {
         span { class: "navigator-signature__signer",
             "{signer.name} — {role}"
+            if let Some(email) = signer.email.as_ref() {
+                span { class: "navigator-signature__email", " ({email})" }
+            }
             if let Some(stamp) = signer.signed_at.as_ref() {
-                span { class: "navigator-signature__signed-at", " {stamp}" }
+                time { class: "navigator-signature__signed-at", datetime: "{stamp}", " {stamp}" }
             }
         }
     }
@@ -197,17 +217,12 @@ pub fn SignatureSeal(seal: SignatureSealData) -> Element {
             match seal.state {
                 SealState::Signed => rsx! {
                     figcaption { class: "navigator-signature__label", "Executed" }
-                    p { class: "navigator-signature__seal",
-                        strong { class: "navigator-signature__seal-title",
-                            "Signed electronically via {provider}"
-                        }
-                        for signer in &seal.signers {
-                            { signer_line(signer) }
-                        }
-                        if seal.signers.is_empty() {
-                            if let Some(stamp) = seal.signed_at.as_ref() {
-                                span { class: "navigator-signature__signed-at", "{stamp}" }
+                    for signer in &seal.signers {
+                        p { class: "navigator-signature__seal",
+                            strong { class: "navigator-signature__seal-title",
+                                "Signed electronically via {provider}"
                             }
+                            { signer_line(signer) }
                         }
                     }
                     if let Some(stamp) = seal.signed_at.as_ref() {
@@ -227,7 +242,11 @@ pub fn SignatureSeal(seal: SignatureSealData) -> Element {
                             // it is what a screen reader reads.
                             span { class: "navigator-signature__line", "aria-hidden": "true" }
                             span { class: "navigator-signature__awaiting-label",
-                                "Awaiting signature from {signer.name} ({signer.role.label()})."
+                                if signer.name.is_empty() {
+                                    "Awaiting signature ({signer.label()})."
+                                } else {
+                                    "Awaiting signature from {signer.name} ({signer.label()})."
+                                }
                             }
                         }
                     }
@@ -322,12 +341,14 @@ mod tests {
                     role: SealRole::Client,
                     bar_number: None,
                     signed_at: Some("2026-06-30T17:05:00-07:00".into()),
+                    ..SealSigner::default()
                 },
                 SealSigner {
                     name: "Nicholas Shook".into(),
                     role: SealRole::Firm,
                     bar_number: Some("12345".into()),
                     signed_at: Some("2026-06-30T17:06:00-07:00".into()),
+                    ..SealSigner::default()
                 },
             ],
             envelope_id: Some("env-seal-1".into()),
@@ -478,17 +499,49 @@ mod tests {
         }
     }
 
-    /// An executed envelope whose per-signer facts have not landed yet —
-    /// the wiring seam still to come — renders the mark from the
-    /// envelope-level stamp rather than inventing names.
+    /// The envelope stamp remains visible without per-signer lines.
     #[test]
     fn an_executed_seal_without_signers_uses_the_envelope_stamp() {
         let mut seal = fixture_seal();
-        seal.signers = Vec::new();
+        seal.signers.clear();
         let html = render_seal(seal);
-        assert!(html.contains(r#"data-state="executed""#), "{html}");
-        assert!(html.contains("2026-06-30T00:00:00Z"), "{html}");
-        assert!(!html.contains("Avery Client"), "{html}");
+        assert!(html.contains(r#"data-state="executed""#));
+        assert!(html.contains("Signed through DocuSign on 2026-06-30."));
+        assert!(html.contains("Envelope env-seal-1."));
+        assert!(!html.contains("navigator-signature__signer"));
+    }
+
+    #[test]
+    fn an_executed_seal_distinguishes_all_four_signer_roles() {
+        let mut seal = fixture_seal();
+        let mut witness = SealSigner {
+            name: "Synthetic Witness".into(),
+            role: SealRole::ThirdParty,
+            signed_at: Some("2026-06-30T17:05:00-07:00".into()),
+            ..SealSigner::default()
+        };
+        seal.signers.extend([
+            witness.clone(),
+            SealSigner {
+                name: "Synthetic Unbound Signer".into(),
+                role: SealRole::Unclassified,
+                ..SealSigner::default()
+            },
+        ]);
+
+        let html = render_seal(seal.clone());
+        assert!(html.contains(r#"data-state="executed""#));
+        assert!(html.contains("Signed electronically via DocuSign"));
+        assert!(html.contains("Avery Client — client"));
+        assert!(html.contains("— firm, Bar No. 12345"));
+        assert!(html.contains("Synthetic Witness — third party"));
+        assert!(html.contains("Synthetic Unbound Signer — role unrecorded"));
+        assert!(html.contains(r#"datetime="2026-06-30T17:05:00-07:00""#));
+
+        witness.role_label = Some("closing witness".into());
+        seal.signers = vec![witness];
+        let html = render_seal(seal);
+        assert!(html.contains("Synthetic Witness — closing witness"));
     }
 
     #[test]

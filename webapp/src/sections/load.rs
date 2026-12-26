@@ -71,11 +71,8 @@ pub struct LoadContext {
     /// `engagement_letter`'s fallback.
     pub page_draft: super::PageDraft,
     pub whatsapp_timeline: Option<String>,
-    /// Whether the matter has any filed engagement letter, whatever its
-    /// visibility.
-    pub engagement_filed_any: bool,
-    /// The filed engagement letters this lens may open, newest first.
-    pub engagement_letters: Vec<super::LetterDocument>,
+    /// The engagement letters this lens can read and the current signature request.
+    pub engagement: super::EngagementLetterView,
     /// The matter's projected profit by outcome; filled on the lawyer lens
     /// only — firm work product a client or clerk page never carries.
     pub outcome_projection: OutcomeProjectionView,
@@ -138,8 +135,7 @@ impl LoadContext {
             closing: super::transactional::ClosingViews::default(),
             page_draft: super::PageDraft::default(),
             whatsapp_timeline: None,
-            engagement_filed_any: false,
-            engagement_letters: Vec::new(),
+            engagement: super::EngagementLetterView::default(),
             outcome_projection: OutcomeProjectionView::default(),
             eligibility: Vec::new(),
         }
@@ -277,13 +273,7 @@ pub fn load(section: Section, cx: &LoadContext) -> SectionView {
             SectionView::StageList(lawyer_only(cx, |cx| cx.notations.stages.clone()))
         }
         Section::PackageManifest => SectionView::PackageManifest(Vec::new()),
-        Section::EngagementLetter => {
-            SectionView::EngagementLetter(super::EngagementLetterView::new(
-                cx.engagement_filed_any,
-                cx.engagement_letters.clone(),
-                &cx.page_draft,
-            ))
-        }
+        Section::EngagementLetter => SectionView::EngagementLetter(cx.engagement.clone()),
         Section::PrebillReview => SectionView::PrebillReview(Vec::new()),
         Section::CaseCaption => SectionView::CaseCaption(cx.caption.clone()),
         Section::FactStrip => SectionView::FactStrip(cx.facts.clone()),

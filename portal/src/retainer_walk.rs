@@ -2970,6 +2970,13 @@ pub(crate) async fn resolve_intake_review(
 
     Ok(webapp::intake_review::IntakeReviewData {
         answers,
+        signature_seal: webapp::signature_seal_evidence::for_notation(
+            &state.application_store,
+            state.storage.as_ref(),
+            &notation_row,
+            true,
+        )
+        .await,
         notation_id: notation_id.to_string(),
         counsel_preview_digest: notation_row.counsel_preview_digest().map(str::to_owned),
         workflow_state: notation_row.state,

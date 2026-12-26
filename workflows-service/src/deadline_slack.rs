@@ -1418,9 +1418,18 @@ mod tests {
             let logs = crate::test_logs::capture();
             let stop = dbos::CancellationToken::new();
             let task = starter(stop.clone());
-            let delivered = tokio::time::timeout(Duration::from_secs(30), async {
-                while capturing.posted_messages().is_empty()
-                    || !logs.text().contains("Slack Deadline reminder failed")
+            let completed_sweep = dbos::sysdb::types::WorkflowFilter {
+                names: vec!["DeadlineSlackSweep"],
+                status: vec![dbos::sysdb::types::WorkflowState::Success],
+                limit: Some(1),
+                ..Default::default()
+            };
+            let completed = tokio::time::timeout(Duration::from_secs(30), async {
+                while dbos
+                    .list_workflows(&completed_sweep)
+                    .await
+                    .unwrap()
+                    .is_empty()
                 {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
@@ -1432,7 +1441,8 @@ mod tests {
                 .unwrap()
                 .unwrap();
             crate::launched_dbos::release(dbos).await;
-            assert!(delivered.is_ok(), "{}", logs.text());
+            assert!(completed.is_ok(), "{}", logs.text());
+            assert!(logs.text().contains("Slack Deadline reminder failed"));
             let posted = capturing.posted_messages();
             assert_eq!(posted.len(), 1, "{posted:#?}");
             assert_eq!(posted[0].0, "CSWEEP");

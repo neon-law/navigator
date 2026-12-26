@@ -202,6 +202,8 @@ pub struct IntakeReviewData {
     /// Present once an envelope has gone out. Its presence is half of the
     /// phase decision, so it is never inferred from the state alone.
     pub signature_request_id: Option<String>,
+    #[serde(default)]
+    pub signature_seal: Option<crate::components::SignatureSealData>,
     /// The assembled document, rendered to HTML — what actually gets signed.
     pub rendered_html: String,
     /// Data placeholders and empty schedules that remain in the rendered body.
@@ -472,6 +474,9 @@ fn review_body(view: &IntakeReviewView) -> Element {
             }
             { render_provenance(data.render.as_ref()) }
             { review_signatures(data, can_send) }
+            if let Some(seal) = data.signature_seal.clone() {
+                crate::components::SignatureSeal { seal }
+            }
             {review_answers(data, can_approve)}
             if phase == Phase::AwaitingReview && !data.drafting_decisions.is_empty() {
                 section { "aria-labelledby": "drafting-decisions",
@@ -857,6 +862,7 @@ mod tests {
                 document_ready: true,
                 approval_notice: None,
                 signature_request_id: signature.map(str::to_string),
+                signature_seal: None,
                 rendered_html: "<article class=\"notation\"><p>body</p></article>".to_string(),
                 unanswered: Vec::new(),
                 governing_law_defaulted: false,
@@ -884,6 +890,31 @@ mod tests {
 
     fn render(view: &IntakeReviewView) -> String {
         dioxus_ssr::render_element(review_body(view))
+    }
+
+    #[test]
+    fn the_review_shows_the_executed_signature_beside_its_signed_copy() {
+        use crate::components::{SealSigner, SealState, SignatureSealData};
+
+        let mut review = view("END", Some("review-envelope"));
+        review.data.signature_seal = Some(SignatureSealData {
+            state: SealState::Signed,
+            provider: "docusign".into(),
+            signed_at: Some("2026-12-10T13:00:00-08:00".into()),
+            signers: vec![SealSigner {
+                name: "Synthetic Review Signer".into(),
+                ..SealSigner::default()
+            }],
+            signed_href: Some(format!("/app/lawyer/notations/{NOTATION}/documents/signed")),
+            ..SignatureSealData::default()
+        });
+        let html = render(&review);
+        assert!(html.contains(r#"data-state="executed""#));
+        assert!(html.contains("Synthetic Review Signer — client"));
+        assert!(html.contains("Signed through DocuSign on 2026-12-10."));
+        assert!(html.contains(&format!(
+            "href=\"/app/lawyer/notations/{NOTATION}/documents/signed\""
+        )));
     }
 
     #[test]
