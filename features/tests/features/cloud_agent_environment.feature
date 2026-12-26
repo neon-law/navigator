@@ -12,6 +12,11 @@ Feature: Cloud Agents boot ready for the website end-to-end loop
       | chromedriver                        |
       | unzip                               |
 
+  Scenario: The shared bootstrap keeps host linker flags off the wasm build
+    Given the file ".cursor/install.sh"
+    Then it contains "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS"
+    And it does not contain "export RUSTFLAGS"
+
   Scenario: The shared bootstrap puts navigator and hudson on PATH
     Given the file ".cursor/install.sh"
     Then it contains each of:
@@ -51,7 +56,9 @@ Feature: Cloud Agents boot ready for the website end-to-end loop
       | .devin/blueprint.yaml                                  |
       | bash .cursor/start.sh                                  |
       | hudson dev worktree-env up                             |
+      | hudson dev build-webapp                                |
       | cargo run -p neon                                      |
+      | NAVIGATOR_TEST_POSTGRES_PORT=25432                     |
       | hudson dev browser-e2e                                 |
       | A harness skip is not a pass                           |
       | open-admin-server                                      |

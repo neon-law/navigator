@@ -73,6 +73,11 @@ async fn contains(world: &mut EnvironmentWorld, needle: String) {
     assert_contains(&world.text, &needle);
 }
 
+#[then(regex = r#"^it does not contain "([^"]+)"$"#)]
+async fn omits(world: &mut EnvironmentWorld, needle: String) {
+    assert!(!world.text.contains(&needle), "still contains {needle:?}");
+}
+
 #[then("it contains each of:")]
 async fn contains_each(world: &mut EnvironmentWorld, step: &Step) {
     let table = step.table.as_ref().expect("needs a table");

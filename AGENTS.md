@@ -210,12 +210,13 @@ Devin boots from [`.devin/blueprint.yaml`](.devin/blueprint.yaml), whose `initia
 Cursor notes below apply as written. Install leaves an already-running Docker daemon's storage driver alone and builds
 the pinned Dioxus CLI from source when the prebuilt binary needs a newer glibc than the image ships.
 
-Start the PostgreSQL fixture, the worktree runtime, and host `web`:
+Start the PostgreSQL fixture, the worktree runtime, the hydration bundle, and host `web`:
 
 ```bash
 bash .cursor/start.sh
 hudson dev worktree-env up --path "$PWD"
 set -a; source .devx/env; set +a
+hudson dev build-webapp
 cargo run -p neon
 ```
 
@@ -223,6 +224,7 @@ From a second shell, run the browser gate against that server. A harness skip is
 
 ```bash
 set -a; source .devx/env; set +a
+export NAVIGATOR_TEST_POSTGRES_PORT=25432
 hudson dev browser-e2e
 ```
 
@@ -237,7 +239,7 @@ A Cursor Cloud Agent boots from [`.cursor/environment.json`](.cursor/environment
 
 ```bash
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
-export RUSTFLAGS="-C link-arg=-fuse-ld=lld -C strip=symbols"
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=lld -C strip=symbols"
 navigator validate
 ```
 
