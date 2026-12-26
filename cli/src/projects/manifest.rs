@@ -49,6 +49,10 @@ pub const SECTION_DATA_CODE: &str = "Y023";
 pub const SCRAPERS_CODE: &str = "Y024";
 /// `Y029` — a historical `DocuSign` retainer must name a provider, envelope and existing signed PDF slug.
 pub const ESIGNATURE_RETAINER_CODE: &str = "Y029";
+/// `Y030` — `project.engagement` and `project.offboarding` name the committed
+/// pointers of the letters that open and close the engagement, and every such
+/// letter sits in `documents/Engagement/`.
+pub const ENGAGEMENT_CODE: &str = "Y030";
 
 /// Every top-level key `navigator.yaml` may carry.
 ///
@@ -76,6 +80,7 @@ const PROJECT_KEYS: &[&str] = &[
     "calendar_id",
     "client_dri",
     "drive_folder_id",
+    "engagement",
     "esignature_retainer",
     "firm_office",
     "jurisdiction",
@@ -83,6 +88,7 @@ const PROJECT_KEYS: &[&str] = &[
     "lawyer_dri",
     "legal_plan",
     "name",
+    "offboarding",
     "private_notion_page",
     "private_slack_channel",
     "shared_notion_page",
@@ -211,6 +217,12 @@ pub struct Manifest {
     /// setup` creates or adopts the folder and `navigator project set
     /// --drive-folder` records it here.
     pub drive_folder_id: Option<String>,
+    /// The pointer of the letter that opens the engagement, as its path from
+    /// the repository root: `blobs/Engagement/<name>.yaml`.
+    pub engagement: Option<String>,
+    /// The pointer of the letter that closes the engagement. Optional: an
+    /// open matter has none.
+    pub offboarding: Option<String>,
     /// Signed retainer to verify against the owning Firm's provider.
     pub esignature_retainer: Option<EsignatureRetainer>,
     /// The Project’s governing jurisdiction code.
@@ -329,6 +341,97 @@ pub fn lint(root: &Path) -> Vec<ManifestFinding> {
     };
     findings.extend(lint_contents(&path, &contents));
     findings.extend(lint_draft_targets(root, &path, &contents));
+    findings.extend(lint_engagement(root, &path, &contents));
+    findings
+}
+
+/// Hold the letters that open and close the engagement to `Engagement/`, and
+/// the manifest to naming them. A committed letter the manifest does not name
+/// is a warning; a wrong name or a letter kept elsewhere is an error.
+fn lint_engagement(root: &Path, path: &Path, contents: &str) -> Vec<ManifestFinding> {
+    use model::document_pointers::MatterFolder;
+
+    // Another finding owns a manifest or pointer that does not parse.
+    let (Ok(manifest), Ok(pointers)) = (
+        parse(contents),
+        crate::document_sync::committed_pointers(root, |_| true),
+    ) else {
+        return Vec::new();
+    };
+    let folder = root
+        .join(crate::document_sync::DOCUMENT_DIRECTORY)
+        .join(MatterFolder::Engagement.as_str());
+    let mut findings = Vec::new();
+    for (key, kind, declared) in [
+        ("engagement", "onboarding", &manifest.engagement),
+        ("offboarding", "offboarding", &manifest.offboarding),
+    ] {
+        let mut letters = Vec::new();
+        for committed in pointers.iter().filter(|found| found.pointer.kind == kind) {
+            let name = committed.relative.display().to_string();
+            // A provider import keeps the placement its provider gave it.
+            if committed.pointer.checkout_path.is_none()
+                && !crate::document_layout::document_path(root, &committed.slug, &committed.pointer)
+                    .starts_with(&folder)
+            {
+                findings.push(ManifestFinding::at(
+                    &root.join(&committed.relative),
+                    1,
+                    ENGAGEMENT_CODE,
+                    format!("a `kind: {kind}` document belongs in documents/Engagement/; move its bytes there and run `navigator project sync`"),
+                ));
+            }
+            let slug = committed.slug.to_string_lossy();
+            // An onboarding draft can be filed before it is signed.
+            if !slug.ends_with("_certificate.pdf")
+                && (kind == "offboarding" || slug.ends_with("_signed.pdf"))
+            {
+                letters.push(name);
+            }
+        }
+        match declared {
+            Some(declared) => {
+                let target = pointers
+                    .iter()
+                    .find(|found| found.relative == Path::new(declared));
+                if !target.is_some_and(|found| {
+                    found.pointer.kind == kind
+                        && !found.slug.to_string_lossy().ends_with("_certificate.pdf")
+                }) {
+                    findings.push(ManifestFinding::at(
+                        path,
+                        1,
+                        ENGAGEMENT_CODE,
+                        format!("`project.{key}: {declared}` must be the path of a committed `kind: {kind}` letter, such as blobs/Engagement/<name>_signed.pdf.yaml"),
+                    ));
+                }
+            }
+            None if !letters.is_empty() => findings.push(ManifestFinding::warning(
+                path,
+                1,
+                ENGAGEMENT_CODE,
+                format!(
+                    "`project.{key}` is not declared; name the letter: {}",
+                    letters.join(", ")
+                ),
+            )),
+            None => {}
+        }
+    }
+    if let (Some(engagement), Some(retainer)) =
+        (&manifest.engagement, &manifest.esignature_retainer)
+    {
+        let signed =
+            crate::document_sync::pointer_path_for_slug(root, Path::new(&retainer.signed_document));
+        if signed != root.join(engagement) {
+            findings.push(ManifestFinding::at(
+                path,
+                1,
+                ENGAGEMENT_CODE,
+                "`project.engagement` and `project.esignature_retainer.signed_document` must name the same letter",
+            ));
+        }
+    }
     findings
 }
 
@@ -1030,6 +1133,20 @@ fn lint_nested_project(path: &Path, project: &serde_yaml::Mapping) -> Vec<Manife
         }
     }
 
+    for key in ["engagement", "offboarding"] {
+        if project
+            .get(key)
+            .is_some_and(|value| parse_text(value).is_err())
+        {
+            findings.push(ManifestFinding::at(
+                path,
+                1,
+                ENGAGEMENT_CODE,
+                format!("`project.{key}` must be the path of a committed letter under blobs/"),
+            ));
+        }
+    }
+
     let Some(host) = project.get("host").and_then(scalar_string) else {
         findings.push(ManifestFinding::at(
             path,
@@ -1261,6 +1378,8 @@ pub fn parse(contents: &str) -> Result<Manifest, String> {
             })
             .transpose()?,
         drive_folder_id: values("drive_folder_id")?,
+        engagement: values("engagement")?,
+        offboarding: values("offboarding")?,
         esignature_retainer: project_map
             .and_then(|project| project.get("esignature_retainer"))
             .map(parse_esignature_retainer)
@@ -1535,6 +1654,141 @@ mod tests {
 
     use super::*;
     use std::collections::BTreeSet;
+
+    const LETTER: &str = "Engagement/2026.12.04_engagement-letter_signed.pdf";
+    const CLOSING: &str = "Engagement/2026.12.20_closing-letter_signed.pdf";
+
+    /// The `Y030` findings for a checkout holding `pointers` (slug, kind,
+    /// extra YAML) whose manifest carries `declared` under `project:`.
+    fn engagement_findings(
+        pointers: &[(&str, &str, &str)],
+        declared: &str,
+    ) -> Vec<ManifestFinding> {
+        let root = tempfile::tempdir().unwrap();
+        for (slug, kind, extra) in pointers {
+            let path = crate::document_sync::pointer_path_for_slug(root.path(), Path::new(slug));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let sha = "0".repeat(64);
+            std::fs::write(
+                path,
+                format!("kind: {kind}\nvisibility: internal\n{extra}current_version:\n  version: 1\n  asset_id: 01900000-0000-7000-8000-000000000001\n  created_at: 2026-12-04T00:00:00Z\n  sha256: '{sha}'\n  size_bytes: 1\n"),
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            root.path().join(FILE),
+            format!("project:\n  host: example.test\n  name: example-project\n{declared}"),
+        )
+        .unwrap();
+        lint(root.path())
+            .into_iter()
+            .filter(|finding| finding.code == ENGAGEMENT_CODE)
+            .collect()
+    }
+
+    #[test]
+    fn a_manifest_names_the_letters_that_open_and_close_the_engagement() {
+        let both = [(LETTER, "onboarding", ""), (CLOSING, "offboarding", "")];
+        let declared =
+            format!("  engagement: blobs/{LETTER}.yaml\n  offboarding: blobs/{CLOSING}.yaml\n");
+        assert_eq!(engagement_findings(&both, &declared), []);
+        let manifest = parse(&format!(
+            "project:\n  host: example.test\n  name: example-project\n{declared}"
+        ))
+        .unwrap();
+        assert_eq!(manifest.engagement, Some(format!("blobs/{LETTER}.yaml")));
+        assert_eq!(manifest.offboarding, Some(format!("blobs/{CLOSING}.yaml")));
+
+        // Each committed letter the manifest leaves out is one warning.
+        let undeclared = engagement_findings(&both, "");
+        assert_eq!(undeclared.len(), 2);
+        assert!(undeclared.iter().all(|finding| finding.warning));
+        assert!(undeclared[0].message.contains(LETTER));
+        assert!(undeclared[1].message.contains(CLOSING));
+    }
+
+    #[test]
+    fn a_matter_without_a_signed_letter_declares_nothing() {
+        let certificate = "Engagement/2026.12.04_engagement-letter_certificate.pdf";
+        for pointers in [
+            vec![],
+            vec![("Engagement/draft.pdf", "onboarding", "")],
+            vec![(certificate, "onboarding", "")],
+        ] {
+            assert_eq!(engagement_findings(&pointers, ""), []);
+        }
+    }
+
+    #[test]
+    fn a_declared_letter_must_be_a_committed_pointer_of_its_kind() {
+        let certificate = "Engagement/2026.12.04_engagement-letter_certificate.pdf";
+        let pointers = [
+            (LETTER, "onboarding", ""),
+            (certificate, "onboarding", ""),
+            (CLOSING, "offboarding", ""),
+        ];
+        for wrong in [
+            format!("blobs/{CLOSING}.yaml"),
+            format!("blobs/{certificate}.yaml"),
+            "blobs/Engagement/missing.pdf.yaml".to_string(),
+            LETTER.to_string(),
+        ] {
+            let findings = engagement_findings(
+                &pointers,
+                &format!("  engagement: {wrong}\n  offboarding: blobs/{CLOSING}.yaml\n"),
+            );
+            assert_eq!(findings.len(), 1, "{wrong}: {findings:?}");
+            assert!(!findings[0].warning);
+            assert!(findings[0].message.contains(&wrong));
+        }
+    }
+
+    #[test]
+    fn a_declared_letter_must_be_text() {
+        for key in ["engagement", "offboarding"] {
+            let findings = engagement_findings(&[], &format!("  {key}: [letter]\n"));
+            assert_eq!(findings.len(), 1);
+            assert!(findings[0].message.contains(key));
+        }
+    }
+
+    #[test]
+    fn an_engagement_letter_kept_outside_the_engagement_folder_is_refused() {
+        let slug = "2026.12.04_engagement-letter_signed.pdf";
+        let declared = format!("  engagement: blobs/{slug}.yaml\n");
+        let elsewhere =
+            engagement_findings(&[(slug, "onboarding", "folder: Work Product\n")], &declared);
+        assert_eq!(elsewhere.len(), 1);
+        assert!(elsewhere[0].message.contains("documents/Engagement/"));
+        assert!(!elsewhere[0].warning);
+        // The kind places a rootless slug, and a provider import keeps its own place.
+        for extra in ["", "checkout_path: Imported/letter.pdf\n"] {
+            assert_eq!(
+                engagement_findings(&[(slug, "onboarding", extra)], &declared),
+                []
+            );
+        }
+        // An earlier `blobs/onboarding/` pointer already resolves there.
+        assert_eq!(
+            engagement_findings(
+                &[("onboarding/letter_signed.pdf", "onboarding", "")],
+                "  engagement: blobs/onboarding/letter_signed.pdf.yaml\n"
+            ),
+            []
+        );
+    }
+
+    #[test]
+    fn the_engagement_and_the_retainer_name_one_letter() {
+        let retainer = |slug: &str| {
+            format!("  engagement: blobs/{LETTER}.yaml\n  esignature_retainer:\n    provider: docusign\n    envelope_id: 04546078-2964-4ceb-bc04-58cb6dfba2a3\n    signed_document: {slug}\n")
+        };
+        let pointers = [(LETTER, "onboarding", "")];
+        assert_eq!(engagement_findings(&pointers, &retainer(LETTER)), []);
+        let differs = engagement_findings(&pointers, &retainer("Engagement/other_signed.pdf"));
+        assert_eq!(differs.len(), 1);
+        assert!(differs[0].message.contains("same letter"));
+    }
 
     fn codes(contents: &str) -> Vec<&'static str> {
         lint_contents(Path::new("navigator.yaml"), contents)

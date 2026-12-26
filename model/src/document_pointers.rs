@@ -75,7 +75,7 @@ pub struct DocumentPointer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority_id: Option<Uuid>,
     /// The `DocuSign` envelope this signed document came from (ENG-859).
-    /// Required by `project gate` on a `blobs/onboarding/**` or
+    /// Required by `project gate` on an earlier `blobs/onboarding/**` or
     /// `blobs/offboarding/**` pointer named `<name>_signed.pdf`; absent
     /// on every other pointer. Validated here only as a well-formed UUID —
     /// `project gate --check` (ENG-863) is the seam that resolves it against
@@ -373,7 +373,7 @@ impl MatterFolder {
             "motion" => Self::MotionsWorkProduct,
             "stipulation" => Self::StipulationsWorkProduct,
             "transcript" => Self::ClientCallsWorkProduct,
-            "onboarding" => Self::Engagement,
+            "onboarding" | "offboarding" => Self::Engagement,
             _ => Self::WorkProduct,
         }
     }
@@ -400,13 +400,18 @@ impl MatterFolder {
 }
 
 /// The folders below `documents/` that keep their bytes at the slug itself,
-/// because their own rules (signed engagement letters, invoices, Authority
-/// captures) are keyed to that path.
-pub const SIBLING_FOLDERS: &[&str] = &["onboarding", "offboarding", "invoices", "cases", "rules"];
+/// because their own rules (invoices, Authority captures) are keyed to that
+/// path.
+pub const SIBLING_FOLDERS: &[&str] = &["invoices", "cases", "rules"];
+
+/// The slug prefixes of the letters that open and close the engagement. Each
+/// is also the letter's `kind`, and the bytes sit in
+/// [`MatterFolder::Engagement`].
+pub const ENGAGEMENT_KINDS: &[&str] = &["onboarding", "offboarding"];
 
 /// Top-level names below `documents/` a [`Folder`] may not start with: the
-/// sibling folders, whose own rules key to the slug, and the legacy `mail`
-/// tree.
+/// sibling folders, whose own rules key to the slug, the engagement slug
+/// prefixes, and the legacy `mail` tree.
 const RESERVED_TOP_FOLDERS: &[&str] = &[
     "onboarding",
     "offboarding",
@@ -1350,12 +1355,23 @@ mod tests {
             "Work Product/memo.docx"
         );
         assert_eq!(
-            documents_path(
-                "onboarding/engagement.pdf",
-                &MatterFolder::WorkProduct.into()
-            ),
-            "onboarding/engagement.pdf"
+            documents_path("invoices/INV-1.pdf", &MatterFolder::WorkProduct.into()),
+            "invoices/INV-1.pdf"
         );
+    }
+
+    #[test]
+    fn letters_that_open_and_close_the_engagement_sit_in_its_folder() {
+        for kind in ENGAGEMENT_KINDS {
+            assert_eq!(MatterFolder::for_kind(kind), MatterFolder::Engagement);
+            assert_eq!(
+                documents_path(
+                    &format!("{kind}/letter_signed.pdf"),
+                    &MatterFolder::for_kind(kind).into()
+                ),
+                format!("Engagement/{kind}/letter_signed.pdf")
+            );
+        }
     }
 
     /// A Project's own folder is just a place: its bytes sit at the folder

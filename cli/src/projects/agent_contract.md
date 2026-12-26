@@ -96,8 +96,11 @@ the gap in the private matter handoff.
   the Sections each lens (`lawyer`, `client`) shows. Navigator renders them at `/app/projects/<code>/<slug>`.
 * `blobs/` holds one committed Pointer per document: `blobs/<slug>.yaml` names the document's live
   revision. The Blob is the revision's bytes in Navigator-managed storage.
-  * `blobs/onboarding/` and `blobs/offboarding/` hold the pointers for the letters that open and close the Project. A
-    signed copy is named `<name>_signed.pdf` and its pointer carries `docusign_envelope_id`.
+  * `blobs/Engagement/` holds the pointers for the letters that open and close the engagement. `navigator.yaml` names
+    each one under `project:`: `engagement: blobs/Engagement/<name>_signed.pdf.yaml`, and `offboarding:` once the matter
+    has a closing letter.
+  * An earlier pointer under `blobs/onboarding/` or `blobs/offboarding/` keeps its path, and its bytes sit in
+    `documents/Engagement/`. Its signed copy is named `<name>_signed.pdf` and carries `docusign_envelope_id`.
   * `blobs/invoices/` holds the pointers for invoices named `INV-<digits>.<ext>`; every pointer carries its
     `stripe_invoice_id`, or the `source` and `external_id` of money collected outside Stripe.
   * A pointer's optional `folder:` names the Matter Folder its bytes belong in; without it, the folder follows from
@@ -112,7 +115,8 @@ the gap in the private matter handoff.
   * `Discovery (Served)/` holds discovery actually served or received.
   * `Docket Filings/` holds court paper: pleadings, filings, and docket ingest (`kind: pleading`, `filing`).
   * `Court Rules/` holds the court's local rules and standing orders.
-  * `Engagement/` holds the letters that open and close the engagement (`kind: onboarding`).
+  * `Engagement/` holds the letters that open and close the engagement (`kind: onboarding` and
+    `kind: offboarding`).
   * `Work Product/` holds drafts, research, and every other kind. Its seven fixed subfolders each carry the suffix so
     they read unambiguously out of context and never collide with a served twin: `Client Calls (Work Product)/` (call
     notes and transcripts, `kind: transcript`), `Correspondence (Work Product)/` (letters the firm drafted but did not
@@ -120,7 +124,7 @@ the gap in the private matter handoff.
     Product)/` (one folder per motion, `kind: motion`), `Pleadings (Work Product)/` (pleadings in draft, with
     `Answer/`), `Research (Work Product)/` (memos, `kind: memo`), and `Stipulations (Work Product)/` (`kind:
     stipulation`).
-  * `onboarding/`, `offboarding/`, `invoices/`, `cases/`, and `rules/` keep their bytes at the pointer's own path.
+  * `invoices/`, `cases/`, and `rules/` keep their bytes at the pointer's own path.
 
   The slug is the path below the matter folder: `documents/Docket Filings/pleadings/motion.pdf` for
   `blobs/pleadings/motion.pdf.yaml`. A file dropped into a matter folder is uploaded on the next sync with that folder's

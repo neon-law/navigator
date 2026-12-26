@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{anyhow, Context, Result};
+use model::document_pointers::{MatterFolder, ENGAGEMENT_KINDS};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -268,16 +269,13 @@ pub fn validate_invoice_filename(path: &Path) -> Result<()> {
     }
 }
 
-/// The two folders whose signed copy must be named `<name>_signed.pdf` and
-/// carry `docusign_envelope_id` (ENG-859).
-const SIGNED_ENGAGEMENT_FOLDERS: &[&str] = &["onboarding", "offboarding"];
-
 /// Stamp `envelope_id` on the checkout pointer the notation's signed copy
 /// files under (LAW-270). The link between a notation and its document is
 /// the template code's leading segment — `onboarding__letter` files under
-/// `blobs/onboarding/` — so the candidates are the unstamped pointers under
-/// `blobs/<template_kind>/`, preferring a `_signed.pdf` name. Under a
-/// signed-engagement folder the `_signed.pdf` name is not a preference but
+/// `blobs/Engagement/` with `kind: onboarding`, or under an earlier
+/// `blobs/onboarding/` — so the candidates are the unstamped pointers of that
+/// kind there and any under `blobs/<template_kind>/`, preferring a
+/// `_signed.pdf` name. For an engagement letter that name is not a preference but
 /// the gate's requirement (ENG-859: the id and the name imply each other),
 /// so only those candidates qualify. Returns the pointer path that was
 /// stamped, or `None` when no candidate matches — never a fabricated
@@ -296,6 +294,7 @@ pub fn link_envelope_to_pointer(
     if !blobs.is_dir() {
         return Ok(None);
     }
+    let is_engagement = ENGAGEMENT_KINDS.contains(&template_kind);
     let mut candidates = Vec::new();
     for entry in crate::files::walk(&blobs)? {
         if !entry.file_type().is_file() || !is_pointer_path(entry.path()) {
@@ -306,12 +305,15 @@ pub fn link_envelope_to_pointer(
         if relative.components().count() < 2 {
             continue;
         }
-        if top_folder(relative) != Some(template_kind) {
+        let folder = top_folder(relative);
+        let in_engagement = is_engagement && folder == Some(MatterFolder::Engagement.as_str());
+        if folder != Some(template_kind) && !in_engagement {
             continue;
         }
-        let Some(pointer) =
-            read_pointer(entry.path())?.filter(|pointer| pointer.docusign_envelope_id.is_none())
-        else {
+        let Some(pointer) = read_pointer(entry.path())?.filter(|pointer| {
+            pointer.docusign_envelope_id.is_none()
+                && (!in_engagement || pointer.kind == template_kind)
+        }) else {
             continue;
         };
         let filename = entry
@@ -323,9 +325,7 @@ pub fn link_envelope_to_pointer(
         // the pointer (`retainer_signed.pdf.yaml`) — strip the pointer
         // extension the way `validate_folder_pointer_keys` reads the slug.
         let source_name = strip_pointer_extension(filename).unwrap_or(filename);
-        if SIGNED_ENGAGEMENT_FOLDERS.contains(&template_kind)
-            && !is_signed_pdf_filename(source_name)
-        {
+        if is_engagement && !is_signed_pdf_filename(source_name) {
             continue;
         }
         candidates.push((entry.into_path(), pointer));
@@ -345,9 +345,9 @@ pub fn link_envelope_to_pointer(
 }
 
 /// Whether `relative` (a path relative to `documents/`) is staged under one
-/// of [`SIGNED_ENGAGEMENT_FOLDERS`].
+/// of [`ENGAGEMENT_KINDS`].
 fn is_signed_engagement_folder(relative: &Path) -> bool {
-    top_folder(relative).is_some_and(|folder| SIGNED_ENGAGEMENT_FOLDERS.contains(&folder))
+    top_folder(relative).is_some_and(|folder| ENGAGEMENT_KINDS.contains(&folder))
 }
 
 /// Whether `filename` carries the signed-copy suffix: `_signed.pdf` with a
@@ -470,6 +470,11 @@ async fn resolve_pointer_for_binary(
     // A new file takes the kind its slug names, else its matter folder's.
     let kind = existing_pointer.map_or_else(
         || match (inferred_kind(Path::new(slug)), dropped_into.as_ref()) {
+            ("unclassified", Some(folder))
+                if *folder == MatterFolder::Engagement && names_closing_letter(relative) =>
+            {
+                "offboarding"
+            }
             ("unclassified", Some(folder)) => folder.default_kind(),
             (kind, _) => kind,
         },
@@ -3826,6 +3831,20 @@ fn receipt_outside_costs(relative: &Path, kind: &str) -> Option<String> {
     })
 }
 
+/// Whether a file dropped into `Engagement/` is named as the letter that
+/// closes the engagement rather than the one that opens it.
+fn names_closing_letter(relative: &Path) -> bool {
+    let name = relative
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .replace(['_', ' '], "-");
+    ["closing-letter", "offboarding", "disengagement"]
+        .iter()
+        .any(|word| name.contains(word))
+}
+
 fn inferred_kind(relative: &Path) -> &'static str {
     match top_folder(relative) {
         Some("pleadings") => "filing",
@@ -4662,6 +4681,23 @@ mod tests {
     }
 
     #[test]
+    fn a_closing_letter_dropped_into_engagement_is_told_from_an_opening_one() {
+        for name in [
+            "2026.12.04_closing-letter_signed.pdf",
+            "2026.12.04_Closing Letter.pdf",
+            "offboarding_signed.pdf",
+            "disengagement-letter.pdf",
+        ] {
+            assert!(super::names_closing_letter(
+                &Path::new("Engagement").join(name)
+            ));
+        }
+        assert!(!super::names_closing_letter(Path::new(
+            "Engagement/2026.12.04_engagement-letter_signed.pdf"
+        )));
+    }
+
+    #[test]
     fn inferred_kind_maps_every_folder_convention() {
         assert_eq!(inferred_kind(Path::new("pleadings/motion.pdf")), "filing");
         assert_eq!(inferred_kind(Path::new("exhibits/photo.png")), "exhibit");
@@ -5141,6 +5177,20 @@ mod tests {
             None,
             "a stamped pointer is not restamped"
         );
+
+        // A letter filed under `Engagement/` is matched by its kind.
+        write_under(
+            root,
+            "blobs/Engagement/closing_signed.pdf.yaml",
+            &memo_yaml(None).replace("kind: memo", "kind: offboarding"),
+        );
+        assert_eq!(link("onboarding"), None);
+        let opening = write_under(
+            root,
+            "blobs/Engagement/letter_signed.pdf.yaml",
+            &memo_yaml(None).replace("kind: memo", "kind: onboarding"),
+        );
+        assert_eq!(link("onboarding"), Some(opening));
 
         write_under(root, "blobs/agreements/a.pdf.yaml", &memo_yaml(None));
         let preferred = write_under(root, "blobs/agreements/z_signed.pdf.yaml", &memo_yaml(None));

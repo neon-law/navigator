@@ -19,6 +19,8 @@ Code: `rules::kind::Kind::Offboarding`, `rules::kind::Kind::closes_a_matter`, `s
 - The lifecycle flag keys off the declared `kind: offboarding`, never the template `code`, so a bespoke closing letter
   counts. The Projects-list indicator reads presence, not execution: it reads no signature state, so it says `onboarding
   on file`, never a status word such as `live`.
+- The filed letter sits in the `Engagement` [Matter Folder](matter-folder.md), and `navigator.yaml` names its
+  [Pointer](pointer.md) as `project.offboarding`.
 - The workflow step names in the template's `workflow:` block (`generate_pdf__closing_letter`,
   `firm_signature__closing_letter`) and the `closing_letter_storage_key` prefix are frozen: a step name is part of a
   durable journal and the prefix already holds objects.
