@@ -196,7 +196,7 @@ pub async fn get_project_new_form() -> Result<ProjectNewView, ServerFnError> {
         .collect();
     // The jurisdiction reference table lives in SurrealDB (ENG-20);
     // `list_all` keeps the name ordering this picker always had.
-    let jurisdictions = store::jurisdictions::list_all(&application_store)
+    let jurisdictions = store::jurisdictions::list_governing(&application_store)
         .await
         .map_err(|e| ServerFnError::new(e.to_string()))?
         .into_iter()

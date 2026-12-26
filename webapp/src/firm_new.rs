@@ -141,7 +141,7 @@ pub async fn get_firm_new_form() -> Result<FirmNewView, ServerFnError> {
             label: t.name,
         })
         .collect();
-    let jurisdictions = store::jurisdictions::list_all(&application_store)
+    let jurisdictions = store::jurisdictions::list_governing(&application_store)
         .await
         .map_err(|e| ServerFnError::new(e.to_string()))?
         .into_iter()

@@ -122,7 +122,7 @@ pub async fn upsert(
 ///
 /// [`CredentialError::NoSuchPerson`] when the person does not exist and
 /// [`CredentialError::NoSuchJurisdiction`] when the jurisdiction does
-/// not — both checked before the database foreign keys. [`CredentialError::AlreadyGranted`] when this person
+/// not, or is narrower than a state or country — both checked before the database foreign keys. [`CredentialError::AlreadyGranted`] when this person
 /// is already listed under this jurisdiction, and
 /// [`CredentialError::Authority`] for a database failure.
 pub async fn grant(
@@ -135,9 +135,10 @@ pub async fn grant(
     if persons::find_by_id(db, person_id).await?.is_none() {
         return Err(CredentialError::NoSuchPerson(person_id));
     }
-    if jurisdictions::find_by_id(db, jurisdiction_id)
+    // A license is issued by a state or country, never by a court inside one.
+    if !jurisdictions::find_by_id(db, jurisdiction_id)
         .await?
-        .is_none()
+        .is_some_and(|row| row.governs())
     {
         return Err(CredentialError::NoSuchJurisdiction(jurisdiction_id));
     }
@@ -301,6 +302,30 @@ mod tests {
             .await
             .unwrap()
             .id
+    }
+
+    #[tokio::test]
+    async fn a_place_inside_a_state_neither_licenses_a_lawyer_nor_organizes_an_entity() {
+        crate::test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let person_id = an_attorney(&db, "libra@example.com").await;
+            let nevada = a_state(&db, "Nevada", "NV").await;
+            let county = NewJurisdiction::new("Example County, Nevada", "NV-EXAMPLE", "county");
+            let county = jurisdictions::create(&db, &county.under(nevada))
+                .await
+                .unwrap();
+            assert!(matches!(
+                grant(&db, person_id, county.id, "12345").await,
+                Err(CredentialError::NoSuchJurisdiction(id)) if id == county.id
+            ));
+            assert!(crate::entity_commands::require_jurisdiction(&db, county.id)
+                .await
+                .is_err());
+            assert!(crate::entity_commands::require_jurisdiction(&db, nevada)
+                .await
+                .is_ok());
+        })
+        .await;
     }
 
     #[tokio::test]

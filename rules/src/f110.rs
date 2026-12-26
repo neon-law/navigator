@@ -41,9 +41,11 @@ struct JurisdictionSeed {
 #[derive(serde::Deserialize)]
 struct JurisdictionRecord {
     code: String,
+    #[serde(default)]
+    parent: Option<String>,
 }
 
-/// Every jurisdiction code Navigator seeds, paired with its lowercase form
+/// Every governing jurisdiction code Navigator seeds (a state, a country, or `GLOBAL`), paired with its lowercase form
 /// prefix (e.g. `NV` -> `nv`). Derived from `store/seeds/Jurisdiction.yaml`
 /// at compile time — not a database lookup — so this list can never fall
 /// behind the seeded reference data; `cli/tests/jurisdiction_reconciliation.rs`
@@ -53,6 +55,8 @@ pub static JURISDICTIONS: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
         serde_yaml::from_str(JURISDICTION_SEED_YAML).expect("Jurisdiction.yaml parses");
     seed.records
         .into_iter()
+        // A Template is written for a body of law, never for one county or courthouse.
+        .filter(|record| record.parent.is_none())
         .map(|record| {
             let prefix = record.code.to_lowercase();
             (record.code, prefix)

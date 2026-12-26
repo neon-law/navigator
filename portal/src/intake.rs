@@ -176,7 +176,7 @@ async fn jurisdiction_candidates(
 ) -> Result<Vec<Candidate>, store::jurisdictions::JurisdictionError> {
     let rows = match type_filter {
         Some(filter) => store::jurisdictions::list_by_type(application_store, filter).await?,
-        None => store::jurisdictions::list_all(application_store).await?,
+        None => store::jurisdictions::list_governing(application_store).await?,
     };
     Ok(rows
         .into_iter()

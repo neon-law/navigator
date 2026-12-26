@@ -151,7 +151,7 @@ pub async fn get_entity_edit_form() -> Result<EntityEditView, ServerFnError> {
             label: t.name,
         })
         .collect();
-    let jurisdictions = store::jurisdictions::list_all(&application_store)
+    let jurisdictions = store::jurisdictions::list_governing(&application_store)
         .await
         .map_err(|e| ServerFnError::new(e.to_string()))?
         .into_iter()

@@ -13,10 +13,11 @@
 //! tree with a row too wide to read is drawn as one stacked column per branch.
 
 use dioxus::prelude::*;
+use serde::{Deserialize, Serialize};
 
 /// One stage in the graph.
-#[derive(Clone, PartialEq, Debug)]
-pub(crate) struct StageNode {
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct StageNode {
     pub id: String,
     pub title: String,
     pub price: Option<String>,
@@ -37,6 +38,24 @@ const MAX_ROW: usize = 5;
 /// The gap between stacked stages, and how far each deeper one is indented.
 const STACK_GAP: f64 = 16.0;
 const INDENT: f64 = 24.0;
+/// The longest title one line of a node holds.
+const LINE: usize = 31;
+
+/// Break an unpriced title that is too long for one line at the last space that fits.
+fn title_lines(title: &str) -> (&str, Option<&str>) {
+    if title.chars().count() <= LINE {
+        return (title, None);
+    }
+    let space = title
+        .char_indices()
+        .take(LINE + 1)
+        .filter(|(_, c)| *c == ' ')
+        .last();
+    match space {
+        Some((at, _)) => (&title[..at], Some(&title[at + 1..])),
+        None => (title, None),
+    }
+}
 
 /// Each node's row: 0 for a stage that follows nothing, otherwise one more
 /// than the deepest stage it follows. An unknown id, or a cycle, is ignored
@@ -296,6 +315,9 @@ pub(crate) fn StageGraph(nodes: Vec<StageNode>, id_prefix: String) -> Element {
                                         tspan { class: "stage-graph__cadence", " {cadence}" }
                                     }
                                 }
+                            } else if let (first, Some(second)) = title_lines(&node.title) {
+                                text { x: "{x + 14.0}", y: "{y + 28.0}", class: "stage-graph__title", "{first}" }
+                                text { x: "{x + 14.0}", y: "{y + 48.0}", class: "stage-graph__title", "{second}" }
                             } else {
                                 text { x: "{x + 14.0}", y: "{y + 38.0}", class: "stage-graph__title", "{node.title}" }
                             }
@@ -319,6 +341,19 @@ mod tests {
             cadence: None,
             after: after.iter().map(ToString::to_string).collect(),
         }
+    }
+
+    #[test]
+    fn a_long_title_breaks_at_a_space_onto_a_second_line() {
+        assert_eq!(title_lines("Example County"), ("Example County", None));
+        assert_eq!(
+            title_lines("Superior Court of Example, County of Example"),
+            ("Superior Court of Example,", Some("County of Example"))
+        );
+        let accented = "é".repeat(LINE + 9);
+        assert_eq!(title_lines(&accented), (accented.as_str(), None));
+        let unbroken = "x".repeat(LINE + 9);
+        assert_eq!(title_lines(&unbroken), (unbroken.as_str(), None));
     }
 
     #[test]

@@ -8931,10 +8931,21 @@ async fn get_entity(
         .ok_or(ApiError::NotFound)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JurisdictionQuery {
+    /// Read the counties, courts, and courthouses inside this code instead of the states and countries.
+    within: Option<String>,
+}
+
 async fn list_jurisdictions(
     State(application_store): State<store::application_store::ApplicationStore>,
+    Query(query): Query<JurisdictionQuery>,
 ) -> Result<Json<Vec<store::jurisdictions::Jurisdiction>>, ApiError> {
-    let rows = store::jurisdictions::list_all(&application_store).await?;
+    let rows = match query.within {
+        Some(code) => store::jurisdictions::list_within(&application_store, &code).await?,
+        None => store::jurisdictions::list_governing(&application_store).await?,
+    };
     Ok(Json(rows))
 }
 

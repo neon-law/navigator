@@ -1527,6 +1527,68 @@ async fn project_description_saved_from_edit_appears_on_the_lawyer_overview() {
     browser.close().await.unwrap();
 }
 
+/// The Jurisdiction opens its map, and Escape closes it and returns focus to the name that opened it.
+#[tokio::test]
+async fn a_matters_jurisdiction_opens_its_courthouse_map() {
+    let Some(browser) = new_client_or_skip().await else {
+        return;
+    };
+    let db = postgres_browser_store()
+        .await
+        .expect("require PostgreSQL fixture");
+    let lawyer = store::persons::find_by_email_ci(&db, "lawyer@neonlaw.com")
+        .await
+        .unwrap()
+        .expect("browser lawyer");
+    let project = seed_browser_project_on_firm(&db, None, "Synthetic Venue Review").await;
+    store::projects::add_participation(&db, project.id, lawyer.id, "lawyer")
+        .await
+        .unwrap();
+    let courthouse =
+        store::jurisdictions::find_by_code(&db, "CA-LOS-ANGELES-SUPERIOR-STANLEY-MOSK")
+            .await
+            .unwrap()
+            .expect("the seeded courthouse");
+    store::projects::set_jurisdiction(&db, project.id, Some(courthouse.id))
+        .await
+        .unwrap();
+
+    login_as_lawyer(&browser).await;
+    browser
+        .goto(&format!("{}/app/projects/{}", base_url(), project.code))
+        .await
+        .unwrap();
+    wait_for_text(&browser, "Stanley Mosk Courthouse", Duration::from_secs(15)).await;
+    let name = browser
+        .find(Locator::Css("button[commandfor='matter-jurisdiction']"))
+        .await
+        .unwrap();
+    name.click().await.unwrap();
+    wait_for_text(&browser, "111 North Hill Street", Duration::from_secs(5)).await;
+    let state = "const d = document.getElementById('matter-jurisdiction'); \
+         const i = d.querySelector('img'); \
+         while (!i.naturalWidth) await new Promise(r => setTimeout(r, 50)); \
+         return [d.open, i.naturalWidth, new URL(i.src).origin === location.origin];";
+    assert_eq!(
+        browser.execute(state, vec![]).await.unwrap(),
+        serde_json::json!([true, 640, true])
+    );
+    browser
+        .active_element()
+        .await
+        .unwrap()
+        .send_keys("\u{e00c}")
+        .await
+        .unwrap();
+    let closed = "return [document.getElementById('matter-jurisdiction').open, \
+         document.activeElement.getAttribute('commandfor')];";
+    assert_eq!(
+        browser.execute(closed, vec![]).await.unwrap(),
+        serde_json::json!([false, "matter-jurisdiction"])
+    );
+    browser.close().await.unwrap();
+}
+
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // The same browser verifies both Brands and preview modes.
 async fn project_show_opens_each_client_preview_at_the_brand_portal() {

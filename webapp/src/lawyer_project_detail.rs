@@ -249,9 +249,9 @@ pub struct LawyerDetailView {
     /// The brand's display name (`Guieb & Shook`), or its key when no row names it.
     #[serde(default)]
     pub brand_name: String,
-    /// The matter's primary jurisdiction (`Project::jurisdiction_id`) by name; `None` until one is set.
+    /// The matter's jurisdiction (`Project::jurisdiction_id`) and its map; `None` until one is set.
     #[serde(default)]
-    pub jurisdiction: Option<String>,
+    pub jurisdiction: Option<crate::jurisdiction_map::JurisdictionView>,
     /// The IOLTA the matter's invoices collect into (`NV IOLTA`), from the Firm's Stripe trust routes; `None`
     /// when no route serves the matter, so its trust invoices are refused.
     #[serde(default)]
@@ -691,10 +691,16 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         .map_err(server_error)?
         .map_or_else(|| project.brand.clone(), |brand| brand.name);
     let jurisdiction = match project.jurisdiction_id {
-        Some(id) => store::jurisdictions::find_by_id(&application_store, id)
-            .await
-            .map_err(server_error)?
-            .map(|jurisdiction| jurisdiction.name),
+        Some(id) => {
+            let lineage = store::jurisdictions::lineage(&application_store, id)
+                .await
+                .map_err(server_error)?;
+            let department = store::matter_captions::for_project(&application_store, project.id)
+                .await
+                .map_err(server_error)?
+                .and_then(|caption| caption.matter.department);
+            crate::jurisdiction_map::from_lineage(&lineage, department)
+        }
         None => None,
     };
     // A matter with no state of its own may fall back to the Nevada IOLTA, so name the route's state.

@@ -3150,7 +3150,7 @@ pub(crate) async fn court_assignment_projects_on(
                  AND (NULLIF(btrim(c.jurisdiction), '') IS NULL
                       OR btrim(c.jurisdiction) IN ($3, $6))
            ) AS candidate_dockets
-           FROM project p LEFT JOIN jurisdiction j ON j.id = p.jurisdiction_id
+           FROM project p LEFT JOIN jurisdiction j ON j.id = jurisdiction_governing(p.jurisdiction_id)
            WHERE p.firm_id = $1 AND ($2::text IS NULL OR p.brand = $2) AND lower(p.status) = 'open'
              AND (j.code = $3 OR EXISTS (
                  SELECT 1 FROM "case" c WHERE c.project_id = p.id

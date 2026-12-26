@@ -773,7 +773,7 @@ async fn governing_state(
     project: &crate::projects::Project,
 ) -> Result<Option<String>, SecretStoreError> {
     let jurisdiction = match project.jurisdiction_id {
-        Some(id) => crate::jurisdictions::find_by_id(application_store, id)
+        Some(id) => crate::jurisdictions::governing(application_store, id)
             .await
             .map_err(|_| SecretStoreError::InvalidKind)?,
         None => None,

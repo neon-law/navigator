@@ -300,20 +300,21 @@ pub(crate) fn validate_metadata(
     model::entity_commands::validate_metadata(metadata).map_err(EntityCommandError::Invalid)
 }
 
-/// Refuse a write that references a jurisdiction with no row behind it.
+/// Refuse a write that references a jurisdiction with no row behind it, or one narrower than a state or country:
+/// no Entity is organized under a county or a courthouse.
 ///
 /// `jurisdiction_id` is a real `record<jurisdiction>` link, but **the
 /// engine does not validate a link** — it accepts one naming a row that was never
 /// written — so this read-back is still the only thing between a typo and
 /// an entity domiciled nowhere, exactly as `store::credentials::grant`
 /// treats its own links.
-async fn require_jurisdiction(
+pub(crate) async fn require_jurisdiction(
     application_store: &ApplicationStore,
     jurisdiction_id: Uuid,
 ) -> Result<(), EntityCommandError> {
     match crate::jurisdictions::find_by_id(application_store, jurisdiction_id).await {
-        Ok(Some(_)) => Ok(()),
-        Ok(None) => Err(EntityCommandError::Invalid(UNKNOWN_REFERENCE_MESSAGE)),
+        Ok(Some(row)) if row.governs() => Ok(()),
+        Ok(_) => Err(EntityCommandError::Invalid(UNKNOWN_REFERENCE_MESSAGE)),
         Err(error) => Err(EntityCommandError::Jurisdictions(error)),
     }
 }

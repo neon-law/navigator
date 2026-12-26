@@ -824,3 +824,25 @@ body.cal-dragging, body.cal-dragging * { cursor: grabbing !important; user-selec
   .paid-into__path { flex-direction: column; gap: 28px; }
   .paid-into__path > li + li::before { content: "↓"; left: 50%; top: -14px; transform: translate(-50%, -50%); }
 }
+
+/* The matter's Jurisdiction reads as its name and opens its map. */
+.jurisdiction-open { padding: 0; border: 0; background: none; font: inherit; color: var(--accent-ink); text-align: left; cursor: pointer; }
+.jurisdiction-open:hover { text-decoration: underline; }
+dialog.jurisdiction-pane { width: min(688px, calc(100vw - 32px)); height: fit-content; max-height: calc(100dvh - 48px); }
+.jurisdiction-map { margin: 0; }
+.jurisdiction-map figcaption { margin-top: 4px; font-size: 12px; }
+.jurisdiction-tree { margin: 0; padding: 0; list-style: none; }
+.jurisdiction-tree .jurisdiction-tree { margin: 4px 0 0 6px; padding-left: 14px; border-left: 1px solid var(--rule); }
+#matter-jurisdiction .jurisdiction-tree { margin-bottom: 6px; }
+
+/* Nested rows drawn as the same chart the public service pages use. */
+.listing-tree { margin-bottom: 16px; }
+.listing-tree .stage-graph__svg { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+.listing-tree .stage-graph__node { fill: var(--surface); stroke: var(--accent); stroke-width: 1.5; }
+.listing-tree .stage-graph__link:is(:hover, :focus-visible) .stage-graph__node { stroke-width: 2.5; }
+.listing-tree .stage-graph__edge { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 5 4; pointer-events: none; }
+.listing-tree .stage-graph__arrow { fill: var(--accent); }
+.listing-tree .stage-graph__title { fill: var(--ink); font-size: 14px; font-weight: 600; }
+.admin-listing-row:target { background: var(--accent-soft); }
+/* A phone has no room for the chart's text; the table below holds every row. */
+@media (max-width: 46rem) { .listing-tree { display: none; } }

@@ -3727,7 +3727,7 @@ async fn open_onboarding_jurisdiction(
         crate::jurisdictions::find_by_code(application_store, &code.trim().to_ascii_uppercase())
             .await
             .map_err(|error| OpenMatterError::Db(error.to_string()))?
-            .filter(|jurisdiction| !jurisdiction.code.is_empty())
+            .filter(|jurisdiction| jurisdiction.governs() && !jurisdiction.code.is_empty())
             .ok_or(OpenMatterError::Invalid(
                 "Choose a known onboarding jurisdiction code.",
             ))?;

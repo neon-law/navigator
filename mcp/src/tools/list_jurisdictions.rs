@@ -1,7 +1,7 @@
 //! `list_jurisdictions` MCP tool.
 //!
-//! Returns every row in the `jurisdiction` table — which lives in
-//! `SurrealDB` since its slice of #1093 (ENG-20). The list is small and
+//! Returns every governing row in the `jurisdiction` table: the states,
+//! countries, and `Global`, without the courts inside them. The list is small and
 //! bounded (US states + federal + a handful of foreign), so we don't
 //! paginate — the model gets the complete enumeration in one response
 //! and can pick the right code (`NV`, `CA`, `US`) without a follow-up
@@ -17,7 +17,7 @@ use super::ToolError;
 pub fn descriptor() -> Value {
     json!({
         "name": "list_jurisdictions",
-        "description": "List every jurisdiction Neon Law Navigator knows about \
+        "description": "List every state and country Neon Law Navigator knows about \
                         (US states, federal, foreign), returning id, name, \
                         and short code (`NV`, `CA`, `US`). Use this when a \
                         user asks where an entity can be organized, what \
@@ -36,7 +36,7 @@ pub async fn call(
     application_store: &ApplicationStore,
     _arguments: &Value,
 ) -> Result<Value, ToolError> {
-    let rows = store::jurisdictions::list_all(application_store).await?;
+    let rows = store::jurisdictions::list_governing(application_store).await?;
 
     let jurisdictions: Vec<Value> = rows
         .iter()

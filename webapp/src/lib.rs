@@ -53,6 +53,7 @@ pub mod conversation;
 pub mod csrf;
 pub mod design;
 mod ephemeris_labels;
+pub mod jurisdiction_map;
 pub mod local_path;
 pub mod sandbox;
 // Server-only: the DocuSign consent callback is returned inline from

@@ -96,7 +96,7 @@ pub async fn get_entity_list() -> Result<EntityListView, ServerFnError> {
     let types = store::entity_types::list(&application_store, &[])
         .await
         .map_err(|e| ServerFnError::new(e.to_string()))?;
-    let jurs = store::jurisdictions::list_all(&application_store)
+    let jurs = store::jurisdictions::list_governing(&application_store)
         .await
         .map_err(|e| ServerFnError::new(e.to_string()))?;
 
