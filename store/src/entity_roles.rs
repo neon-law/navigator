@@ -45,6 +45,9 @@ pub enum EntityRoleError {
     /// could not read back.
     #[error("writing an entity role returned no usable row")]
     WriteReturnedNothing,
+    /// The tie already exists without belonging to the caller's Firm.
+    #[error("the entity role could not be attributed to this Firm and requires review")]
+    AttributionConflict,
     /// PostgreSQL is configured but unreachable. A grant fails rather
     /// than guessing a store.
     #[error("{0}")]
@@ -81,11 +84,43 @@ pub async fn grant(
 ) -> Result<EntityRole, EntityRoleError> {
     let role = role.trim();
     let postgres = authority().await?;
-    grant_in_postgres(db, &postgres, person_id, entity_id, role).await
+    grant_in_postgres(db, &postgres, person_id, entity_id, role, None).await
+}
+
+/// Record one structural tie attributed to `firm_id` in PostgreSQL and the AGE
+/// graph in one transaction.
+///
+/// # Errors
+///
+/// [`EntityRoleError::Postgres`] or [`EntityRoleError::Sqlx`] if the
+/// PostgreSQL write fails, or [`EntityRoleError::Engine`] if graph authority
+/// or an endpoint lookup is unavailable.
+pub async fn grant_for_firm(
+    db: &ApplicationStore,
+    person_id: Uuid,
+    entity_id: Uuid,
+    role: &str,
+    firm_id: Uuid,
+) -> Result<EntityRole, EntityRoleError> {
+    let role = role.trim();
+    let postgres = authority().await?;
+    grant_in_postgres(db, &postgres, person_id, entity_id, role, Some(firm_id)).await
 }
 
 async fn authority() -> Result<PostgresDb, EntityRoleError> {
     graph_authority().await.map_err(EntityRoleError::Engine)
+}
+
+fn resolve_existing_tie(
+    firm_id: Option<Uuid>,
+    existing: EntityRole,
+    existing_firm: Option<Uuid>,
+) -> Result<EntityRole, EntityRoleError> {
+    match firm_id {
+        None => Ok(existing),
+        Some(caller_firm) if existing_firm == Some(caller_firm) => Ok(existing),
+        Some(_) => Err(EntityRoleError::AttributionConflict),
+    }
 }
 
 /// The authoritative write: the relational row first (the store of
@@ -100,9 +135,12 @@ async fn grant_in_postgres(
     person_id: Uuid,
     entity_id: Uuid,
     role: &str,
+    firm_id: Option<Uuid>,
 ) -> Result<EntityRole, EntityRoleError> {
-    if let Some(existing) = find_in_postgres(postgres, person_id, entity_id, role).await? {
-        return Ok(existing);
+    if let Some((existing, existing_firm)) =
+        find_with_firm_in_postgres(postgres, person_id, entity_id, role).await?
+    {
+        return resolve_existing_tie(firm_id, existing, existing_firm);
     }
 
     let person = crate::persons::find_by_id(db, person_id)
@@ -113,24 +151,28 @@ async fn grant_in_postgres(
         .map_err(|error| EntityRoleError::Engine(format!("read the tie's entity: {error}")))?;
     let mut transaction = postgres.pool().begin().await?;
     let written = sqlx::query(
-        "INSERT INTO entity_role (person_id, entity_id, role) \
-         VALUES ($1, $2, $3) \
+        "INSERT INTO entity_role (person_id, entity_id, role, firm_id) \
+         VALUES ($1, $2, $3, $4) \
          ON CONFLICT (person_id, entity_id, role) DO NOTHING \
          RETURNING inserted_at, updated_at",
     )
     .bind(person_id)
     .bind(entity_id)
     .bind(role)
+    .bind(firm_id)
     .fetch_optional(&mut *transaction)
     .await?;
 
     let Some(row) = written else {
         // Another writer minted the same tie between the read above and
-        // this write. Its row is the answer.
+        // this write. Resolve attribution against the winner's row.
         transaction.rollback().await?;
-        return find_in_postgres(postgres, person_id, entity_id, role)
-            .await?
-            .ok_or(EntityRoleError::WriteReturnedNothing);
+        let Some((existing, existing_firm)) =
+            find_with_firm_in_postgres(postgres, person_id, entity_id, role).await?
+        else {
+            return Err(EntityRoleError::WriteReturnedNothing);
+        };
+        return resolve_existing_tie(firm_id, existing, existing_firm);
     };
     let tie = EntityRole {
         person_id,
@@ -178,6 +220,26 @@ async fn write_edge(
     Ok(())
 }
 
+async fn find_with_firm_in_postgres(
+    postgres: &PostgresDb,
+    person_id: Uuid,
+    entity_id: Uuid,
+    role: &str,
+) -> Result<Option<(EntityRole, Option<Uuid>)>, EntityRoleError> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {PG_SELECT}, firm_id FROM entity_role \
+         WHERE person_id = $1 AND entity_id = $2 AND role = $3"
+    )))
+    .bind(person_id)
+    .bind(entity_id)
+    .bind(role.trim())
+    .fetch_optional(&postgres.0)
+    .await?;
+    row.as_ref()
+        .map(|r| Ok((from_pg(r)?, r.try_get("firm_id")?)))
+        .transpose()
+}
+
 /// The one tie matching all three parts of the natural key, read from
 /// PostgreSQL — the authoritative copy under the `age` engine.
 async fn find_in_postgres(
@@ -186,16 +248,11 @@ async fn find_in_postgres(
     entity_id: Uuid,
     role: &str,
 ) -> Result<Option<EntityRole>, EntityRoleError> {
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {PG_SELECT} FROM entity_role \
-         WHERE person_id = $1 AND entity_id = $2 AND role = $3"
-    )))
-    .bind(person_id)
-    .bind(entity_id)
-    .bind(role.trim())
-    .fetch_optional(&postgres.0)
-    .await?;
-    Ok(row.as_ref().map(from_pg).transpose()?)
+    Ok(
+        find_with_firm_in_postgres(postgres, person_id, entity_id, role)
+            .await?
+            .map(|(tie, _)| tie),
+    )
 }
 
 const PG_SELECT: &str = "person_id, entity_id, role, inserted_at, updated_at";
@@ -557,6 +614,110 @@ mod tests {
                 grant(&db, holder, held, "manager").await,
                 Err(super::EntityRoleError::WriteReturnedNothing)
             ));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn grant_for_firm_stamps_firm_id_and_is_idempotent() {
+        crate::test_support::with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let holder = person(&db, "Attributed Officer").await;
+            let acme = entity(&db, "Attributed Officer LLC").await;
+            let (firm, _) =
+                crate::test_support::seed_firm_with_new_brand(&db, "role-firm-synthetic").await;
+
+            let first = super::grant_for_firm(&db, holder, acme, "officer", firm)
+                .await
+                .unwrap();
+            let second = super::grant_for_firm(&db, holder, acme, "officer", firm)
+                .await
+                .unwrap();
+            assert_eq!(first, second);
+            assert_eq!(for_firms(&[firm]).await.unwrap(), vec![first]);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn grant_for_firm_leaves_unattributed_role_for_conflict_hold_and_refuses_other_firms_row()
+    {
+        crate::test_support::with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let holder = person(&db, "Shared Contact").await;
+            let prospective = person(&db, "Prospective Client").await;
+            let acme = entity(&db, "Shared Holdings LLC").await;
+            let other_entity = entity(&db, "Existing Client LLC").await;
+            let (firm_a, _) =
+                crate::test_support::seed_firm_with_new_brand(&db, "role-hold-a").await;
+            let (firm_b, _) =
+                crate::test_support::seed_firm_with_new_brand(&db, "role-hold-b").await;
+            let project_b = crate::projects::create(
+                &db,
+                &crate::projects::NewProject {
+                    code: format!("hold-{}", Uuid::now_v7().simple()),
+                    name: "Existing Firm B Matter".to_string(),
+                    status: "open".to_string(),
+                    entity_id: other_entity,
+                    brand: "role-hold-b".to_string(),
+                    firm_id: Some(firm_b),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            crate::projects::designate_dri(
+                &db,
+                project_b.id,
+                holder,
+                crate::projects::DriSide::Client,
+            )
+            .await
+            .unwrap();
+
+            // Unattributed row (firm_id IS NULL) keeps Firm B's intake attribution hold active
+            // even after Firm A attempts to record the same role.
+            grant(&db, holder, acme, "manager").await.unwrap();
+            let before = crate::conflicts::check_new_matter(&db, firm_b, prospective, acme)
+                .await
+                .unwrap();
+            assert!(before.has_blocking(), "{before:?}");
+            assert_eq!(
+                before.summary_lines(),
+                ["Matter opening requires reviewed attribution."]
+            );
+
+            assert!(matches!(
+                super::grant_for_firm(&db, holder, acme, "manager", firm_a).await,
+                Err(super::EntityRoleError::AttributionConflict)
+            ));
+            assert!(for_firms(&[firm_a]).await.unwrap().is_empty());
+
+            let after = crate::conflicts::check_new_matter(&db, firm_b, prospective, acme)
+                .await
+                .unwrap();
+            assert!(after.has_blocking(), "{after:?}");
+            assert_eq!(
+                after.summary_lines(),
+                ["Matter opening requires reviewed attribution."]
+            );
+
+            // A row attributed to firm_a succeeds on repeat for firm_a and conflicts for firm_b.
+            let owned = super::grant_for_firm(&db, holder, acme, "officer", firm_a)
+                .await
+                .unwrap();
+            assert_eq!(
+                super::grant_for_firm(&db, holder, acme, "officer", firm_a)
+                    .await
+                    .unwrap(),
+                owned
+            );
+            assert!(matches!(
+                super::grant_for_firm(&db, holder, acme, "officer", firm_b).await,
+                Err(super::EntityRoleError::AttributionConflict)
+            ));
+            assert_eq!(for_firms(&[firm_a]).await.unwrap(), vec![owned]);
+            assert!(for_firms(&[firm_b]).await.unwrap().is_empty());
         })
         .await;
     }

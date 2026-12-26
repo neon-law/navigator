@@ -9365,3 +9365,22 @@ $$;
 CREATE TRIGGER working_log_immutable
     BEFORE UPDATE OR DELETE ON working_log
     FOR EACH ROW EXECUTE FUNCTION reject_working_log_mutation();
+
+-- Migration: 20261226160000_preserve_explicit_relationship_attribution.sql
+CREATE OR REPLACE FUNCTION attribute_project_relationship() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.firm_id IS NOT NULL THEN
+        RETURN NEW;
+    END IF;
+    SELECT l.actor_person_id, l.project_id, p.firm_id
+    INTO NEW.actor_person_id, NEW.project_id, NEW.firm_id
+    FROM relationship_log l
+    JOIN project p ON p.id = l.project_id
+    WHERE l.id::text = NEW.source_id #>> '{}'
+      AND l.subject_type = 'project' AND l.subject_id = l.project_id
+      AND l.action = 'adversity_recorded'
+    FOR SHARE OF p;
+    RETURN NEW;
+END
+$$;

@@ -88,6 +88,15 @@ pub struct Relationship {
     pub updated_at: DateTime<Utc>,
 }
 
+/// Scope anchors stamped on a lawyer-recorded Relationship Edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RelationshipAttribution {
+    pub request_id: Uuid,
+    pub firm_id: Uuid,
+    pub project_id: Option<Uuid>,
+    pub actor_person_id: Uuid,
+}
+
 /// What a write stores.
 #[derive(Debug, Clone)]
 pub struct NewRelationship {
@@ -107,6 +116,9 @@ pub enum RelationshipError {
     /// The input does not meet the Relationship validation rules.
     #[error("{0}")]
     Invalid(String),
+    /// The caller reused a `request_id` for a different Relationship Edge.
+    #[error("a different relationship was already recorded with this request_id")]
+    RequestConflict,
     /// PostgreSQL graph authority or an endpoint lookup is unavailable.
     #[error("{0}")]
     Engine(String),
@@ -133,7 +145,24 @@ pub async fn record(
 ) -> Result<Relationship, RelationshipError> {
     validate_new_relationship(input)?;
     let postgres = authority().await?;
-    record_in_postgres(db, &postgres, input).await
+    record_in_postgres(db, &postgres, input, None).await
+}
+
+/// Record a typed edge with explicit Firm, optional Project, and actor anchors
+/// in PostgreSQL and the AGE graph in one transaction.
+///
+/// # Errors
+///
+/// Returns an error if validation fails, PostgreSQL graph authority is
+/// unavailable, or the relational or graph write fails.
+pub async fn record_attributed(
+    db: &ApplicationStore,
+    input: &NewRelationship,
+    attribution: RelationshipAttribution,
+) -> Result<Relationship, RelationshipError> {
+    validate_new_relationship(input)?;
+    let postgres = authority().await?;
+    record_in_postgres(db, &postgres, input, Some(attribution)).await
 }
 
 async fn authority() -> Result<PostgresDb, RelationshipError> {
@@ -167,13 +196,15 @@ async fn record_in_postgres(
     db: &ApplicationStore,
     postgres: &PostgresDb,
     input: &NewRelationship,
+    attribution: Option<RelationshipAttribution>,
 ) -> Result<Relationship, RelationshipError> {
     // Resolve names before reserving the write connection so a saturated
     // pool cannot deadlock on a second connection for an endpoint lookup.
     let from_name = endpoint_name(db, input.from, input.from_id).await?;
     let to_name = endpoint_name(db, input.to, input.to_id).await?;
     let mut transaction = postgres.pool().begin().await?;
-    let relationship = record_on(&mut transaction, input, from_name, to_name).await?;
+    let relationship =
+        insert_relationship_on(&mut transaction, input, from_name, to_name, attribution).await?;
     transaction.commit().await?;
     Ok(relationship)
 }
@@ -185,16 +216,33 @@ pub(crate) async fn record_on(
     from_name: Option<String>,
     to_name: Option<String>,
 ) -> Result<Relationship, RelationshipError> {
+    insert_relationship_on(connection, input, from_name, to_name, None).await
+}
+
+async fn insert_relationship_on(
+    connection: &mut sqlx::PgConnection,
+    input: &NewRelationship,
+    from_name: Option<String>,
+    to_name: Option<String>,
+    attribution: Option<RelationshipAttribution>,
+) -> Result<Relationship, RelationshipError> {
     validate_new_relationship(input)?;
+    let row_id = attribution
+        .map_or_else(Uuid::now_v7, |a| a.request_id)
+        .to_string();
+    let from_json = record_link_json(input.from.table(), input.from_id);
+    let to_json = record_link_json(input.to.table(), input.to_id);
     let inserted = sqlx::query(
         "INSERT INTO \"relationship\" (id, \"in\", \"out\", kind, confidence_pct, \
-         source_kind, source_id, detail, inserted_at, updated_at) \
-         VALUES ($1, $2::jsonb, $3::jsonb, $4, $5, $6, $7::jsonb, $8, now(), now()) \
+         source_kind, source_id, detail, firm_id, project_id, actor_person_id, \
+         inserted_at, updated_at) \
+         VALUES ($1, $2::jsonb, $3::jsonb, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, now(), now()) \
+         ON CONFLICT (id) DO NOTHING \
          RETURNING inserted_at, updated_at",
     )
-    .bind(Uuid::now_v7().to_string())
-    .bind(record_link_json(input.from.table(), input.from_id).to_string())
-    .bind(record_link_json(input.to.table(), input.to_id).to_string())
+    .bind(&row_id)
+    .bind(from_json.to_string())
+    .bind(to_json.to_string())
     .bind(&input.kind)
     .bind(i64::from(input.confidence_pct))
     .bind(&input.source_kind)
@@ -204,8 +252,19 @@ pub(crate) async fn record_on(
             .map(|id| serde_json::json!(id.to_string()).to_string()),
     )
     .bind(&input.detail)
-    .fetch_one(&mut *connection)
+    .bind(attribution.map(|a| a.firm_id))
+    .bind(attribution.and_then(|a| a.project_id))
+    .bind(attribution.map(|a| a.actor_person_id))
+    .fetch_optional(&mut *connection)
     .await?;
+
+    let Some(inserted) = inserted else {
+        let Some(attr) = attribution else {
+            return Err(RelationshipError::RequestConflict);
+        };
+        return existing_attributed_retry(connection, &row_id, input, &from_json, &to_json, attr)
+            .await;
+    };
 
     let relationship = Relationship {
         from: input.from,
@@ -223,6 +282,49 @@ pub(crate) async fn record_on(
 
     write_edge(connection, input, from_name, to_name).await?;
     Ok(relationship)
+}
+
+async fn existing_attributed_retry(
+    connection: &mut sqlx::PgConnection,
+    row_id: &str,
+    input: &NewRelationship,
+    from_json: &serde_json::Value,
+    to_json: &serde_json::Value,
+    attr: RelationshipAttribution,
+) -> Result<Relationship, RelationshipError> {
+    let existing = sqlx::query(
+        "SELECT \"in\", \"out\", kind, confidence_pct, source_kind, detail, \
+         firm_id, project_id, inserted_at, updated_at \
+         FROM \"relationship\" WHERE id = $1",
+    )
+    .bind(row_id)
+    .fetch_optional(&mut *connection)
+    .await?
+    .ok_or(RelationshipError::RequestConflict)?;
+    let same = existing.try_get::<serde_json::Value, _>("in")? == *from_json
+        && existing.try_get::<serde_json::Value, _>("out")? == *to_json
+        && existing.try_get::<String, _>("kind")? == input.kind
+        && existing.try_get::<i64, _>("confidence_pct")? == i64::from(input.confidence_pct)
+        && existing.try_get::<String, _>("source_kind")? == input.source_kind
+        && existing.try_get::<Option<String>, _>("detail")? == input.detail
+        && existing.try_get::<Option<Uuid>, _>("firm_id")? == Some(attr.firm_id)
+        && existing.try_get::<Option<Uuid>, _>("project_id")? == attr.project_id;
+    if !same {
+        return Err(RelationshipError::RequestConflict);
+    }
+    Ok(Relationship {
+        from: input.from,
+        from_id: input.from_id,
+        to: input.to,
+        to_id: input.to_id,
+        kind: input.kind.clone(),
+        confidence_pct: input.confidence_pct,
+        source_kind: input.source_kind.clone(),
+        source_id: input.source_id,
+        detail: input.detail.clone(),
+        inserted_at: existing.try_get("inserted_at")?,
+        updated_at: existing.try_get("updated_at")?,
+    })
 }
 
 /// The JSONB record link the mirror normalized — `{"tb": ..., "id":
@@ -529,6 +631,7 @@ mod tests {
                 &db,
                 &postgres,
                 &edge(Endpoint::Person, alice, Endpoint::Entity, acme),
+                None,
             )
             .await
             .unwrap();
@@ -593,6 +696,103 @@ mod tests {
                 edges.is_empty(),
                 "the rejected edge must not enter the conflict graph"
             );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn attributed_edge_preserves_scope_anchors_and_enters_the_graph() {
+        use sqlx::Row;
+        crate::test_support::with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let employer = entity(&db, "Synthetic Employer LLC").await;
+            let worker = person(&db, "Synthetic Worker").await;
+            let actor = person(&db, "Recording Lawyer").await;
+            let (firm, _) =
+                crate::test_support::seed_firm_with_new_brand(&db, "attr-edge-synthetic").await;
+            let project = crate::test_support::seed_project_on_firm(
+                &db,
+                Some(firm),
+                "Synthetic Attributed Matter",
+            )
+            .await;
+            let request_id = Uuid::now_v7();
+            let input = NewRelationship {
+                from: Endpoint::Entity,
+                from_id: employer,
+                to: Endpoint::Person,
+                to_id: worker,
+                kind: "employs".into(),
+                confidence_pct: 100,
+                source_kind: SOURCE_MANUAL.into(),
+                source_id: Some(request_id),
+                detail: Some("verified employment".into()),
+            };
+            let attribution = super::RelationshipAttribution {
+                request_id,
+                firm_id: firm,
+                project_id: Some(project.id),
+                actor_person_id: actor,
+            };
+            let written = super::record_attributed(&db, &input, attribution)
+                .await
+                .unwrap();
+            let retried = super::record_attributed(&db, &input, attribution)
+                .await
+                .unwrap();
+            assert_eq!(written, retried);
+            assert_eq!(written.kind, "employs");
+            let pg = crate::postgres_graph::graph_authority().await.unwrap();
+            let count: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM \"relationship\" WHERE id = $1")
+                    .bind(request_id.to_string())
+                    .fetch_one(pg.pool())
+                    .await
+                    .unwrap();
+            assert_eq!(count, 1);
+            let anchors = sqlx::query(
+                "SELECT firm_id, project_id, actor_person_id FROM \"relationship\" \
+                 WHERE id = $1",
+            )
+            .bind(request_id.to_string())
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            assert_eq!(anchors.get::<Option<Uuid>, _>("firm_id"), Some(firm));
+            assert_eq!(
+                anchors.get::<Option<Uuid>, _>("project_id"),
+                Some(project.id)
+            );
+            assert_eq!(
+                anchors.get::<Option<Uuid>, _>("actor_person_id"),
+                Some(actor)
+            );
+            let edges = crate::postgres_graph::conflict_traversal(
+                &pg,
+                &[crate::conflicts::NodeRef::entity(employer)],
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                edges
+                    .iter()
+                    .filter(|e| e.edge_table == "relationship" && e.kind == "employs")
+                    .count(),
+                1
+            );
+            let conflict = super::record_attributed(
+                &db,
+                &NewRelationship {
+                    kind: "related_party".into(),
+                    ..input
+                },
+                attribution,
+            )
+            .await;
+            assert!(matches!(
+                conflict,
+                Err(super::RelationshipError::RequestConflict)
+            ));
         })
         .await;
     }

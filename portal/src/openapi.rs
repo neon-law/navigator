@@ -571,6 +571,60 @@ fn add_relationship_log_operation(document: &mut Value) {
             "503":{"description":"The PostgreSQL graph store is not configured"}
         }
     });
+    document["paths"]["/app/api/graph/relationships"]["post"] = json!({
+        "operationId":"recordRelationshipEdge","tags":["Graph"],
+        "summary":"Record an explicit Relationship Edge between existing records",
+        "description":"Writes a directed Relationship Edge in PostgreSQL and Apache AGE between an existing Person or Entity on each end. Retrying with the same request_id and payload is idempotent. The session supplies the author.",
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{
+            "type":"object","additionalProperties":false,
+            "required":["request_id","from","from_id","to","to_id","kind"],
+            "properties":{
+                "request_id":{"type":"string","format":"uuid"},
+                "from":{"type":"string","enum":["person","entity"]},
+                "from_id":{"type":"string","format":"uuid"},
+                "to":{"type":"string","enum":["person","entity"]},
+                "to_id":{"type":"string","format":"uuid"},
+                "kind":{"type":"string","enum":model::relationship_kinds::RelationshipKind::ALL},
+                "project_id":{"type":"string","format":"uuid"},
+                "firm_id":{"type":"string","format":"uuid"},
+                "detail":{"type":"string","maxLength":8192}
+            }
+        }}}},
+        "responses":{
+            "201":{"description":"The recorded Relationship Edge"},
+            "400":{"description":"Invalid kind, endpoint types, scope, or detail"},
+            "401":{"description":"Unauthenticated"},
+            "403":{"description":"No interactive lawyer session"},
+            "404":{"description":"The scope or an endpoint record is unavailable"},
+            "409":{"description":"The request_id already identifies a different Relationship Edge"},
+            "503":{"description":"The PostgreSQL graph store is not configured"}
+        }
+    });
+    document["paths"]["/app/api/graph/entity-roles"]["post"] = json!({
+        "operationId":"recordEntityRole","tags":["Graph"],
+        "summary":"Record a Person-Entity Role between an existing Person and Entity",
+        "description":"Writes a Person-Entity Role in PostgreSQL and Apache AGE between an existing Person and Entity. Idempotent within the same Firm.",
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{
+            "type":"object","additionalProperties":false,
+            "required":["person_id","entity_id","role"],
+            "properties":{
+                "person_id":{"type":"string","format":"uuid"},
+                "entity_id":{"type":"string","format":"uuid"},
+                "role":{"type":"string","enum":model::relationship_kinds::EntityRole::ALL},
+                "project_id":{"type":"string","format":"uuid"},
+                "firm_id":{"type":"string","format":"uuid"}
+            }
+        }}}},
+        "responses":{
+            "201":{"description":"The recorded Person-Entity Role"},
+            "400":{"description":"Invalid role or scope"},
+            "401":{"description":"Unauthenticated"},
+            "403":{"description":"No interactive lawyer session"},
+            "404":{"description":"The scope, Person, or Entity is unavailable"},
+            "409":{"description":"The Person-Entity Role could not be recorded for this Firm and needs review"},
+            "503":{"description":"The PostgreSQL graph store is not configured"}
+        }
+    });
 }
 
 fn record_post_schema() -> Value {

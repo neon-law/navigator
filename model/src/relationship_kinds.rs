@@ -49,6 +49,9 @@ pub enum RelationshipKind {
 }
 
 impl RelationshipKind {
+    /// Every canonical stored spelling, in glossary order.
+    pub const ALL: &'static [&'static str] = Self::VARIANTS;
+
     /// The stored spelling.
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -87,6 +90,9 @@ pub enum EntityRole {
 }
 
 impl EntityRole {
+    /// Every canonical stored spelling, in glossary order.
+    pub const ALL: &'static [&'static str] = Self::VARIANTS;
+
     /// The stored spelling.
     #[must_use]
     pub fn as_str(self) -> &'static str {

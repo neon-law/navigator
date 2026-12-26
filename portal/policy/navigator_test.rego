@@ -3499,14 +3499,16 @@ test_graph_views_are_read_only_and_shape_bound if {
 }
 
 test_relationship_log_write_requires_interactive_lawyer_tier if {
-    path := ["app", "api", "graph", "relationship-log"]
-    every session in [owner_session, admin_session, lawyer_session] {
-        authz.allow with input as {"path": path, "method": "POST", "session": session}
+    every leaf in ["relationship-log", "relationships", "entity-roles"] {
+        path := ["app", "api", "graph", leaf]
+        every session in [owner_session, admin_session, lawyer_session] {
+            authz.allow with input as {"path": path, "method": "POST", "session": session}
+        }
+        every session in [clerk_session, client_session, null, object.union(owner_session, {"source": "ci"})] {
+            not authz.allow with input as {"path": path, "method": "POST", "session": session}
+        }
+        not authz.allow with input as {"path": path, "method": "GET", "session": lawyer_session}
     }
-    every session in [clerk_session, client_session, null, object.union(owner_session, {"source": "ci"})] {
-        not authz.allow with input as {"path": path, "method": "POST", "session": session}
-    }
-    not authz.allow with input as {"path": path, "method": "GET", "session": lawyer_session}
 }
 
 # ---------- The CLI's letterhead row door ----------
