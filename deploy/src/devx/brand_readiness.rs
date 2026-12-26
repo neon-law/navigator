@@ -174,16 +174,12 @@ fn declares_brand(body: &str, site_name: &str) -> bool {
 }
 
 /// Every (key, host) pair this deployment's environment must prove ready from
-/// the release inventory (`views::brand::release_brand_hosts`): its own public
-/// host, and every other host on the same tier — the same
-/// split `ops ship` serves through `additional_brand_bindings`. The staging
-/// value is resolved by [`ShipConfig`].
+/// the release inventory (`views::brand::release_brand_hosts`): the hosts
+/// `ops ship` serves. The staging value is resolved by [`ShipConfig`].
 pub(crate) fn release_targets(public_host: &str, staging: bool) -> Vec<(BrandKey, &'static str)> {
     views::brand::release_brand_hosts()
         .into_iter()
-        .filter(|(_, host)| {
-            host.eq_ignore_ascii_case(public_host) || views::brand::is_staging_host(host) == staging
-        })
+        .filter(|(_, host)| super::ship::serves_brand_host(public_host, staging, host))
         .collect()
 }
 
@@ -872,7 +868,9 @@ mod tests {
                 .map(|report| (report.name, report.verdict))
                 .collect::<Vec<_>>(),
             [
+                ("www.navigator.law", Verdict::Ready),
                 ("www.neonlaw.com", Verdict::Ready),
+                ("navigator.law", Verdict::Ready),
                 ("neonlaw.com", Verdict::Ready)
             ]
         );

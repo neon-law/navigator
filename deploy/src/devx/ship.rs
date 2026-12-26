@@ -1106,8 +1106,18 @@ struct AdditionalBrandBinding {
     host: &'static str,
 }
 
-/// Every other registered brand host on the deployment's own tier. Production
-/// adds the standalone sale host.
+/// Whether the deployment at `public_host` serves the registered brand `host`:
+/// production serves every production host, and only the registered staging
+/// deployment serves the staging hosts. A custom staging host serves itself.
+pub(crate) fn serves_brand_host(public_host: &str, staging: bool, host: &str) -> bool {
+    use views::brand::is_staging_host;
+
+    host.eq_ignore_ascii_case(public_host)
+        || (is_staging_host(host) == staging && (!staging || is_staging_host(public_host)))
+}
+
+/// Every other registered brand host the deployment serves. Production adds
+/// the standalone sale host.
 fn additional_brand_hosts(public_host: &str, staging: bool) -> Vec<&'static str> {
     additional_brand_bindings(public_host, staging)
         .into_iter()
@@ -1118,7 +1128,7 @@ fn additional_brand_hosts(public_host: &str, staging: bool) -> Vec<&'static str>
 fn additional_brand_bindings(public_host: &str, staging: bool) -> Vec<AdditionalBrandBinding> {
     views::brand::release_brand_hosts()
         .into_iter()
-        .filter(|(_, host)| views::brand::is_staging_host(host) == staging)
+        .filter(|(_, host)| serves_brand_host(public_host, staging, host))
         .map(|(key, host)| AdditionalBrandBinding {
             certificate: has_own_certificate(key).then(|| brand_certificate_name(key)),
             host,
