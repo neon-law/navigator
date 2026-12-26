@@ -166,8 +166,8 @@ async fn a_confirmed_thread_reaches_the_filing_worker_through_either_door() {
         assert_eq!(denied.status(), StatusCode::NOT_FOUND);
 
         store::test_support::hide_table(&pg, "project").await;
-        let failed = post(form(&review.revision)).await;
-        assert!(location(&failed).contains("error=The+thread+could+not+be+filed."));
+        let unavailable = post(form(&review.revision)).await;
+        assert!(location(&unavailable).contains("error=The+thread+could+not+be+filed."));
         assert!(matches!(
             call(&project.code, None).await,
             Err(ApiError::Db(_))

@@ -7717,7 +7717,14 @@ async fn a_thread_review_skips_notes_and_what_is_already_on_the_project() {
             .unwrap();
         assert_eq!(message_states(&review), [NotFiled, NotFileable]);
         assert_eq!(review.messages[0].attachments[0].state, OnFile);
-        let filings = thread::approve(&f.db, f.owner, &confirm(conversation, &review, None), true)
+        let approval = confirm(conversation, &review, None);
+        hide_table(&f.pg, "inbox_thread_filing").await;
+        assert!(matches!(
+            thread::approve(&f.db, f.owner, &approval, true).await,
+            Err(InboxError::Db(_))
+        ));
+        restore_table(&f.pg, "inbox_thread_filing").await;
+        let filings = thread::approve(&f.db, f.owner, &approval, true)
             .await
             .unwrap();
         assert_eq!(filings.len(), 1);
@@ -7731,6 +7738,14 @@ async fn a_thread_review_skips_notes_and_what_is_already_on_the_project() {
             .await
             .unwrap()
             .unwrap();
+        sqlx::query("ALTER TABLE asset RENAME COLUMN source_message_id TO hidden_source")
+            .execute(f.pg.pool())
+            .await
+            .unwrap();
+        assert!(matches!(
+            thread::review(&f.db, f.owner, conversation, f.project).await,
+            Err(InboxError::Db(_))
+        ));
         for table in ["message", "communication"] {
             hide_table(&f.pg, table).await;
             assert!(matches!(

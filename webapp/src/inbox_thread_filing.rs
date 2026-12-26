@@ -643,9 +643,10 @@ mod tests {
                 .unwrap();
             assert!(unknown.refused && unknown.review.is_none());
 
-            detail.conversation.project_id = Some(matter);
+            detail.conversation.project_id = options[0].id.parse().ok();
             let assigned = page(&detail, String::new()).await.unwrap().unwrap();
-            assert_eq!(assigned.projects.len(), 1);
+            assert!(assigned.projects[..] == options[..1]);
+            assert_eq!(assigned.suggestion, None);
 
             store::test_support::hide_table(&pg, "inbox_triage").await;
             assert!(page(&detail, String::new()).await.is_err());
