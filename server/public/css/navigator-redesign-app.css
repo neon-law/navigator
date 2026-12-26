@@ -8,6 +8,9 @@
 
 /* The person menu's avatar keeps white initials; the prototype's `.me span` rule would grey them on teal. */
 .me .avatar { color: #fff; }
+/* The person menu opens above its button, so the caret points up to open it and down to close it. The second
+   selector covers the native popover, which opens without the script that sets aria-expanded. */
+.me[aria-expanded="true"] .chev, .me:has(+ #me-menu:popover-open) .chev { transform: rotate(180deg); }
 
 /* Filter forms sit where the prototype has plain wrappers. */
 form.seg, form.right, form.filters { margin: 0; }
