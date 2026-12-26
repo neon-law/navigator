@@ -1746,6 +1746,13 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "project_calendar_snapshot",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "project_code_rename",
         "kind": "table",
         "accessible": true

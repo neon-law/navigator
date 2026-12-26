@@ -426,22 +426,12 @@ async fn an_outcome_report_preserves_the_hearing_and_stages_the_next_date_for_re
 
 #[tokio::test]
 async fn the_hearing_board_distinguishes_calendar_only_events_from_mirrored_deadlines() {
-    use cloud::calendar::{CalendarEvent, CalendarService, EventTiming};
-    use std::sync::Arc;
+    use store::project_calendar_snapshot::{save, Event, Target};
 
     store::test_support::with_postgres(async {
-        let integrations = portal::integrations::FakeIntegrations::new();
-        let calendar = integrations.calendar.clone();
-        let fx = super::build_fixture_with(|state| {
-            state.integration_providers = Arc::new(integrations);
-        })
-        .await;
+        let fx = build_fixture().await;
         let db = &fx.application_store;
-        let project_calendar = calendar
-            .create_calendar(&fx.project_code, "America/Los_Angeles")
-            .await
-            .unwrap();
-        store::projects::set_calendar_id(db, fx.project_id, &project_calendar.id)
+        store::projects::set_calendar_id(db, fx.project_id, "synthetic-calendar")
             .await
             .unwrap();
         let lawyer = store::persons::find_by_email_ci(db, "lawyer@example.com")
@@ -451,31 +441,27 @@ async fn the_hearing_board_distinguishes_calendar_only_events_from_mirrored_dead
         let start = chrono::Utc::now() + chrono::Days::new(7);
         let deadline =
             create_read_test_hearing(&fx, "Reviewed hearing", lawyer.id, None, start).await;
-        let event = CalendarEvent {
-            summary: "Calendar-only hearing".into(),
-            description: None,
-            location: None,
-            color_id: None,
-            start: start.fixed_offset(),
-            timing: EventTiming::Hearing(45),
-            sequence: 0,
-            cancelled: false,
-            reminder_minutes: Vec::new(),
-            private_properties: std::collections::BTreeMap::new(),
+        let event = Event {
+            event_id: "calendar-only".into(),
+            ical_uid: None,
+            title: "Calendar-only hearing".into(),
+            starts_at: start.fixed_offset(),
+            duration_minutes: Some(45),
+            deadline_id: None,
         };
-        let mut mirror = event.clone();
-        mirror.summary = "Mirrored hearing".into();
-        mirror.private_properties.insert(
-            store::deadline_calendar::DEADLINE_ID_KEY.into(),
-            deadline.id.to_string(),
-        );
-        let prep = CalendarEvent {
-            summary: "Hearing preparation".into(),
+        let mirror = Event {
+            event_id: "mirror".into(),
+            title: "Mirrored hearing".into(),
+            deadline_id: Some(deadline.id),
             ..event.clone()
         };
-        for (id, event) in [("calendar-only", event), ("mirror", mirror), ("prep", prep)] {
-            calendar.put_event(&project_calendar.id, id, event);
-        }
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+        let target = Target {
+            project_id: fx.project_id,
+            code: fx.project_code.clone(),
+            calendar_id: "synthetic-calendar".into(),
+        };
+        save(&pg, &target, &[event, mirror]).await.unwrap();
 
         let response = get(&fx, "/app/api/lawyer/hearings", Some(&fx.lawyer)).await;
         assert_eq!(response.status(), StatusCode::OK);

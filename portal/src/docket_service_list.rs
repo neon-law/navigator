@@ -877,16 +877,15 @@ mod tests {
         assert_eq!(conflict["error"], "service_list_receipt_conflict");
 
         tokio::time::timeout(Duration::from_secs(30), async {
-            loop {
-                let (code, status) = request(&app, &session, Method::GET, &list, Value::Null).await;
-                assert_eq!(code, StatusCode::OK);
-                assert_eq!(status["failed"], 0);
-                if status["written"] == 3 {
-                    assert_eq!(status["pending"], 0);
-                    break;
-                }
+            let mut status = Value::Null;
+            while status["written"] != 3 {
                 tokio::time::sleep(Duration::from_millis(30)).await;
+                let (code, latest) = request(&app, &session, Method::GET, &list, Value::Null).await;
+                assert_eq!(code, StatusCode::OK);
+                assert_eq!(latest["failed"], 0);
+                status = latest;
             }
+            assert_eq!(status["pending"], 0);
         })
         .await
         .expect("accepted contacts finish writing");

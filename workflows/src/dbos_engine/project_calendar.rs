@@ -2,7 +2,10 @@
 //! deduplicates submissions, while each attempt reads current authority under
 //! the store's calendar write lock.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use chrono::{DateTime, Utc};
 use dbos::{
@@ -16,11 +19,25 @@ use uuid::Uuid;
 const WORKFLOW: &str = "ProjectCalendarMembership";
 const BACKUP: &str = "ProjectCalendarEventBackup";
 const BOOKING: &str = "AttorneyBookingAvailability";
+const SNAPSHOT: &str = "ProjectCalendarSnapshot";
+/// How long a lawyer's sync request waits for its run before answering.
+const SYNC_WAIT: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Copy)]
 enum Targets {
     Projects,
     Attorneys,
+    Firms,
+}
+
+impl Targets {
+    async fn list(self, source: &dyn Source) -> Result<Vec<Uuid>, SyncError> {
+        match self {
+            Self::Projects => source.candidates().await,
+            Self::Attorneys => source.booking_candidates().await,
+            Self::Firms => source.firms().await,
+        }
+    }
 }
 
 struct Cadence {
@@ -62,6 +79,59 @@ pub trait Source: Send + Sync {
     async fn backup(&self, project_id: Uuid) -> Result<u64, SyncError>;
     async fn sync(&self, project_id: Uuid) -> Result<Vec<ParticipantSync>, SyncError>;
     async fn sync_booking(&self, person_id: Uuid) -> Result<u64, SyncError>;
+    /// Firms whose matter calendars are read into snapshots.
+    async fn firms(&self) -> Result<Vec<Uuid>, SyncError>;
+    /// Read every matter calendar of one Firm into its snapshot.
+    async fn snapshot(&self, firm_id: Uuid) -> Result<SnapshotReport, SyncError>;
+    /// Where the registered snapshot workflow is kept for a lawyer's own request.
+    fn snapshot_sync(&self) -> SnapshotSync;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotReport {
+    pub synced: usize,
+    pub failed: usize,
+}
+
+fn message(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+/// Starts a Firm's calendar snapshot on request, through the workflow the hourly schedule runs.
+#[derive(Clone, Default)]
+pub struct SnapshotSync(Arc<OnceLock<WorkflowRef<Uuid, SnapshotReport, SyncError>>>);
+
+impl SnapshotSync {
+    /// Start a run and wait briefly for it. Requests within one minute share a run. `None` means it is still running.
+    ///
+    /// # Errors
+    /// The workflow is not registered, cannot be started, or fails.
+    pub async fn request(
+        &self,
+        firm_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<Option<SnapshotReport>, String> {
+        let workflow = self.0.get().ok_or("calendar sync is not running here")?;
+        let id = format!(
+            "{SNAPSHOT}:{firm_id}:manual:{}",
+            now.timestamp().div_euclid(60)
+        );
+        let run = workflow
+            .start_with(
+                firm_id,
+                dbos::StartOptions {
+                    workflow_id: Some(&id),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(message)?;
+        tokio::time::timeout(SYNC_WAIT, run.result())
+            .await
+            .ok()
+            .transpose()
+            .map_err(message)
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -218,6 +288,31 @@ pub(super) fn register_schedule(
             .await
         }
     })?;
+    let snapshot_source = source.clone();
+    let snapshot = dbos.register_workflow(SNAPSHOT, move |firm_id: Uuid| {
+        let source = snapshot_source.clone();
+        async move {
+            dbos::step_with(
+                "save-calendar-court-dates",
+                dbos::StepOptions {
+                    max_attempts: 3,
+                    ..Default::default()
+                },
+                move || {
+                    let source = source.clone();
+                    async move {
+                        source
+                            .snapshot(firm_id)
+                            .await
+                            .map_err(dbos::Error::Application)
+                    }
+                },
+            )
+            .await
+        }
+    })?;
+    // A second registration on one source keeps the first; DBOS already refuses the duplicate name.
+    let _ = source.snapshot_sync().0.set(snapshot.clone());
     Ok(Box::new(move |stop| {
         tokio::spawn(async move {
             tokio::select! {
@@ -226,6 +321,7 @@ pub(super) fn register_schedule(
                 () = schedule(&workflow, &source, MEMBERSHIP_CADENCE, Targets::Projects) => {}
                 () = schedule(&backup, &source, BACKUP_CADENCE, Targets::Projects) => {}
                 () = schedule(&booking, &source, BACKUP_CADENCE, Targets::Attorneys) => {}
+                () = schedule(&snapshot, &source, BACKUP_CADENCE, Targets::Firms) => {}
             }
         })
     }))
@@ -242,11 +338,7 @@ async fn schedule<R>(
     loop {
         let (slot, next) = cadence.slot(Utc::now());
         let mut submitted = true;
-        let candidates = match targets {
-            Targets::Projects => source.candidates().await,
-            Targets::Attorneys => source.booking_candidates().await,
-        };
-        match candidates {
+        match targets.list(source.as_ref()).await {
             Ok(candidates) => {
                 for target in candidates {
                     let id = format!("{}:{target}:{slot}", workflow.name());
@@ -380,8 +472,12 @@ pub(super) mod tests {
         }
     }
 
-    /// `None` cannot list candidates; `Some` names one target of each kind.
-    pub(in crate::dbos_engine) struct Candidates(pub(in crate::dbos_engine) Option<uuid::Uuid>);
+    /// `None` cannot list candidates; `Some` names one target of each kind. The snapshot workflow is kept as the
+    /// application keeps it.
+    pub(in crate::dbos_engine) struct Candidates(
+        pub(in crate::dbos_engine) Option<uuid::Uuid>,
+        pub(in crate::dbos_engine) super::SnapshotSync,
+    );
 
     #[async_trait::async_trait]
     impl super::Source for Candidates {
@@ -408,11 +504,70 @@ pub(super) mod tests {
         async fn sync_booking(&self, _: uuid::Uuid) -> Result<u64, super::SyncError> {
             Ok(0)
         }
+        async fn firms(&self) -> Result<Vec<uuid::Uuid>, super::SyncError> {
+            self.candidates().await
+        }
+        async fn snapshot(
+            &self,
+            firm: uuid::Uuid,
+        ) -> Result<super::SnapshotReport, super::SyncError> {
+            if firm.is_nil() {
+                return Err(super::SyncError {
+                    phase: "reading a synthetic calendar".into(),
+                    status: None,
+                    person_id: None,
+                    attempts: 0,
+                });
+            }
+            Ok(super::SnapshotReport {
+                synced: 1,
+                failed: 0,
+            })
+        }
+        fn snapshot_sync(&self) -> super::SnapshotSync {
+            self.1.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_requested_sync_runs_the_registered_workflow_once_a_minute() {
+        use sqlx::ConnectOptions;
+
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let url = pg.pool().connect_options().to_url_lossy();
+            let sync = super::SnapshotSync::default();
+            let (firm, now) = (uuid::Uuid::now_v7(), chrono::Utc::now());
+            assert!(sync.request(firm, now).await.is_err());
+            let dbos = dbos::DBOS::new(super::super::config(url.as_str(), "calendar-requested"));
+            drop(
+                super::register_schedule(
+                    &dbos,
+                    std::sync::Arc::new(Candidates(None, sync.clone())),
+                )
+                .unwrap(),
+            );
+            dbos.launch().await.unwrap();
+            let expected = super::SnapshotReport {
+                synced: 1,
+                failed: 0,
+            };
+            for _ in 0..2 {
+                assert_eq!(
+                    sync.request(firm, now).await.unwrap(),
+                    Some(expected.clone())
+                );
+            }
+            assert!(sync.request(uuid::Uuid::nil(), now).await.is_err());
+            dbos.shutdown().await;
+        })
+        .await;
     }
 
     #[tokio::test]
     async fn an_unread_or_refused_candidate_list_keeps_the_calendar_loop_waiting() {
-        for source in [Candidates(None), Candidates(Some(uuid::Uuid::now_v7()))] {
+        for target in [None, Some(uuid::Uuid::now_v7())] {
+            let source = Candidates(target, super::SnapshotSync::default());
             let dbos = dbos::DBOS::new(super::super::config(
                 "postgres://example.invalid/navigator",
                 "calendar-refused",
@@ -443,9 +598,11 @@ pub(super) mod tests {
             let url = pg.pool().connect_options().to_url_lossy();
             let dbos = dbos::DBOS::new(super::super::config(url.as_str(), "calendar-slots"));
             let target = uuid::Uuid::now_v7();
-            let start =
-                super::register_schedule(&dbos, std::sync::Arc::new(Candidates(Some(target))))
-                    .unwrap();
+            let start = super::register_schedule(
+                &dbos,
+                std::sync::Arc::new(Candidates(Some(target), super::SnapshotSync::default())),
+            )
+            .unwrap();
             dbos.launch().await.unwrap();
             let now = chrono::Utc::now();
             let stop = dbos::CancellationToken::new();
@@ -455,7 +612,8 @@ pub(super) mod tests {
             let run = |workflow, slot| format!("{workflow}:{target}:{slot}");
             let membership = run(super::WORKFLOW, six_hours);
             let saved = [super::BACKUP, super::BOOKING].map(|workflow| run(workflow, hour));
-            for id in saved.iter().chain([&membership]) {
+            let snapshot = run(super::SNAPSHOT, hour);
+            for id in saved.iter().chain([&membership, &snapshot]) {
                 super::super::schedule_loop_tests::started(&dbos, id).await;
             }
             let report: super::SyncReport = dbos

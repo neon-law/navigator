@@ -2281,6 +2281,12 @@ erDiagram
         string owner_mailbox
         uuid project_id
     }
+    project_calendar_snapshot {
+        string calendar_id
+        json events
+        uuid project_id
+        datetime synced_at
+    }
     project_code_rename {
         datetime completed_at
         string completed_targets
@@ -3228,6 +3234,7 @@ erDiagram
     project }o--|| project_calendar_guest_override : references
     firm }o--|| project_calendar_retirement : references
     project }o--|| project_calendar_retirement : references
+    project }o--|| project_calendar_snapshot : references
     firm }o--|| project_code_rename : references
     project }o--|| project_code_rename : references
     person }o--|| project_cost_events : references

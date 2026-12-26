@@ -2016,6 +2016,10 @@ pub fn routes() -> Router<ApiState> {
             "/app/hearings/{id}/work",
             axum::routing::post(crate::hearing_work::submit),
         )
+        .route(
+            model::hearing_coverage::SYNC_PATH,
+            axum::routing::post(crate::calendar_snapshot::request),
+        )
         .merge(crate::calendar_items::routes())
 }
 

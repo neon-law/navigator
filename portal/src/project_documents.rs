@@ -1108,21 +1108,38 @@ pub(crate) fn attachment_bytes_response(
     content_type: &str,
     filename: &str,
 ) -> Response {
-    let filename = filename
-        .chars()
-        .filter(|character| !character.is_control() && !matches!(character, '"' | '\\'))
-        .collect::<String>();
-    let filename = if filename.is_empty() {
-        "attachment"
-    } else {
-        &filename
-    };
     let mut response = bytes_response(bytes, content_type, filename, Disposition::Attachment);
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         axum::http::HeaderValue::from_static("private, no-store"),
     );
     response
+}
+
+/// Characters RFC 8187 requires percent-encoded in `filename*`.
+const FILENAME_ESCAPES: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
+/// A header value is ASCII, so any other name also travels as `filename*`.
+fn content_disposition(disposition: Disposition, filename: &str) -> String {
+    let name: String = filename
+        .chars()
+        .filter(|character| !character.is_control() && !matches!(character, '"' | '\\'))
+        .collect();
+    let name = if name.is_empty() { "attachment" } else { &name };
+    let kind = disposition.as_str();
+    if name.is_ascii() {
+        return format!("{kind}; filename=\"{name}\"");
+    }
+    let fallback: String = name
+        .chars()
+        .map(|character| if character.is_ascii() { character } else { '_' })
+        .collect();
+    let encoded = percent_encoding::utf8_percent_encode(name, FILENAME_ESCAPES);
+    format!("{kind}; filename=\"{fallback}\"; filename*=UTF-8''{encoded}")
 }
 
 fn bytes_response(
@@ -1136,7 +1153,7 @@ fn bytes_response(
         .header(header::CONTENT_TYPE, content_type)
         .header(
             header::CONTENT_DISPOSITION,
-            format!("{}; filename=\"{filename}\"", disposition.as_str()),
+            content_disposition(disposition, filename),
         )
         // The declared type is the caller's, so forbid the sniff that
         // would let a mislabelled body be re-read as something
@@ -1159,6 +1176,23 @@ fn bytes_response(
 
 #[cfg(test)]
 mod tests {
+
+    /// macOS puts U+202F in screenshot names.
+    #[test]
+    fn a_download_keeps_a_name_outside_ascii() {
+        let response = super::bytes_response(
+            Vec::new(),
+            "image/png",
+            "Screenshot 9.41\u{202f}AM – Résumé.png",
+            super::Disposition::Attachment,
+        );
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(
+            response.headers()[axum::http::header::CONTENT_DISPOSITION],
+            "attachment; filename=\"Screenshot 9.41_AM _ R_sum_.png\"; \
+             filename*=UTF-8''Screenshot%209.41%E2%80%AFAM%20%E2%80%93%20R%C3%A9sum%C3%A9.png"
+        );
+    }
 
     #[test]
     fn inbox_attachment_names_cannot_inject_headers_or_allow_shared_caching() {

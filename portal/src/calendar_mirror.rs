@@ -71,12 +71,13 @@ impl MirrorSource for ScheduledMirror {
     }
 }
 
-use workflows::dbos_engine::project_calendar::{Source, SyncError};
+use workflows::dbos_engine::project_calendar::{SnapshotReport, SnapshotSync, Source, SyncError};
 
 pub(crate) struct MembershipSource {
     pub application_store: store::application_store::ApplicationStore,
     pub providers: Arc<dyn crate::integrations::IntegrationProviders>,
     pub base_url: Option<String>,
+    pub snapshot_sync: SnapshotSync,
 }
 
 impl MembershipSource {
@@ -109,6 +110,29 @@ impl MembershipSource {
 
 #[async_trait::async_trait]
 impl Source for MembershipSource {
+    async fn firms(&self) -> Result<Vec<Uuid>, SyncError> {
+        let pg = store::attorney_calendars::postgres()
+            .await
+            .map_err(failed("reading Firms with matter calendars"))?;
+        store::project_calendar_snapshot::firms(&pg)
+            .await
+            .map_err(failed("reading Firms with matter calendars"))
+    }
+
+    async fn snapshot(&self, firm_id: Uuid) -> Result<SnapshotReport, SyncError> {
+        crate::calendar_snapshot::sync(
+            &self.application_store,
+            self.providers.as_ref(),
+            firm_id,
+            Utc::now(),
+        )
+        .await
+    }
+
+    fn snapshot_sync(&self) -> SnapshotSync {
+        self.snapshot_sync.clone()
+    }
+
     async fn candidates(&self) -> Result<Vec<Uuid>, SyncError> {
         store::project_calendar::membership_candidates()
             .await
@@ -277,7 +301,7 @@ impl Source for MembershipSource {
     }
 }
 
-fn provider_error(error: cloud::CalendarError) -> SyncError {
+pub(crate) fn provider_error(error: cloud::CalendarError) -> SyncError {
     match error {
         cloud::CalendarError::Api { action, status } => {
             let mut error = sync_error(action);
@@ -290,7 +314,12 @@ fn provider_error(error: cloud::CalendarError) -> SyncError {
     }
 }
 
-fn sync_error(phase: &str) -> SyncError {
+/// The phase a failed read or write was in, without the provider's or database's own message.
+pub(crate) fn failed<E>(phase: &'static str) -> impl FnOnce(E) -> SyncError {
+    move |_| sync_error(phase)
+}
+
+pub(crate) fn sync_error(phase: &str) -> SyncError {
     SyncError {
         phase: phase.into(),
         status: None,
