@@ -3,6 +3,10 @@
 //! Seeds a synthetic Project and Deadlines in PostgreSQL, then runs the same
 //! reminder delivery the DBOS sweep uses and reads the captured Slack posts.
 
+// Cucumber's step-attribute macros require `async fn`, so assertion
+// steps that don't await anything still have to be declared async.
+#![allow(clippy::unused_async)]
+
 use std::sync::Arc;
 
 use chrono::{Timelike, Utc};
@@ -33,7 +37,7 @@ impl std::fmt::Debug for ReminderWorld {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ReminderWorld")
             .field("deadlines", &self.deadline_ids.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
