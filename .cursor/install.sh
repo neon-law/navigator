@@ -88,13 +88,13 @@ if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
       containerd.io \
       docker-buildx-plugin \
       docker-compose-plugin
-  fi
-  sudo mkdir -p /etc/docker
-  sudo tee /etc/docker/daemon.json >/dev/null <<'EOF'
+    sudo mkdir -p /etc/docker
+    sudo tee /etc/docker/daemon.json >/dev/null <<'EOF'
 {
   "storage-driver": "fuse-overlayfs"
 }
 EOF
+  fi
   sudo groupadd -f docker
   sudo usermod -aG docker ubuntu
 else
@@ -112,11 +112,12 @@ cargo --version
 # Same flags as .github/workflows/ci.yml and the Cloud Agent note in AGENTS.md.
 # Debuginfo and unstripped symbols exhaust RAM and disk on this workspace.
 # Login shells pick these up from profile.d; this process exports them for the build below.
+# Host-scoped so `hudson dev build-webapp` never passes an lld driver flag to the wasm linker.
 if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
   sudo tee /etc/profile.d/navigator-cargo.sh >/dev/null <<'EOF'
 export CARGO_PROFILE_DEV_DEBUG=0
 export CARGO_PROFILE_TEST_DEBUG=0
-export RUSTFLAGS="${RUSTFLAGS:--C link-arg=-fuse-ld=lld -C strip=symbols}"
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=lld -C strip=symbols"
 EOF
   # Nested Docker on Cloud Agent VMs lacks xt_statistic / xt_multiport.
   # hudson reads this and switches KIND kube-proxy to nftables.
@@ -126,7 +127,7 @@ EOF
 fi
 export CARGO_PROFILE_DEV_DEBUG=0
 export CARGO_PROFILE_TEST_DEBUG=0
-export RUSTFLAGS="${RUSTFLAGS:--C link-arg=-fuse-ld=lld -C strip=symbols}"
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=lld -C strip=symbols"
 
 # 2. cargo-nextest — the workspace test runner named by the AGENTS.md
 #    verification gate (`cargo nextest run --workspace`). The maintained
@@ -155,7 +156,12 @@ with tarfile.open(tools / 'dx.tar.gz', 'r:gz') as archive:
         binary.write(archive.extractfile(members[0]).read())
 (tools / 'dx').chmod(0o700)
 PYTHON
-  sudo install -m 0755 "$tools/dx" /usr/local/bin/dx
+  # The prebuilt binary links glibc 2.39; older images (Ubuntu 22.04) build it.
+  if "$tools/dx" --version >/dev/null 2>&1; then
+    sudo install -m 0755 "$tools/dx" /usr/local/bin/dx
+  else
+    cargo install dioxus-cli --version 0.7.10 --locked
+  fi
   rm -rf "$tools"
 fi
 dx --version

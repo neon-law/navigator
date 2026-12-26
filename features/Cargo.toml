@@ -55,6 +55,10 @@ harness = false
 [[test]]
 name = "template_validate"
 harness = false
+
+[[test]]
+name = "cloud_agent_environment"
+harness = false
 [[test]]
 name = "legal_workflow_shapes"
 harness = false
