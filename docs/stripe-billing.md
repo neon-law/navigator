@@ -44,9 +44,13 @@ invoice send <id>`; a zero-balance invoice is finalized as a record and never se
 reason, and `payment` records a full or partial payment received outside Stripe. Navigator does not calculate a card
 surcharge.
 
+The client pays a matter invoice by ACH only. `--allow-card` with `--account operating` also offers a card on that one
+invoice, chosen when it is drafted. An IOLTA invoice is always paid by ACH, so `--allow-card` is refused on it.
+
 ```bash
 navigator project invoice create --line "Retainer=1,500" --advance --terms net-15
 navigator project invoice create --line "Consultation=500" --write-off 1:Courtesy --credit 100 --credit-reason "Deposit received"
+navigator project invoice create --line "Finished work=400" --account operating --allow-card
 navigator project invoice show <id>
 navigator project invoice update <id> --due-on 2027-01-15 --memo "Thank you"
 navigator project invoice send <id>

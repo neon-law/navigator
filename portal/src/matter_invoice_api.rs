@@ -20,6 +20,7 @@ use axum::{
     response::{IntoResponse, Response},
     Extension, Json,
 };
+use billing::stripe::PaymentMethods;
 use chrono::{NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -215,6 +216,9 @@ pub(crate) struct DraftInput {
     account: Option<Account>,
     #[serde(default)]
     operating_reason: Option<String>,
+    /// Whether the client may also pay by card. Unset, the invoice is paid by ACH only; an IOLTA invoice always is.
+    #[serde(default)]
+    allow_card: bool,
 }
 
 /// Validate a reason the client sees.
@@ -358,6 +362,7 @@ pub(crate) struct Draft {
     invoice: MatterInvoice,
     line_items: Vec<InvoiceLine>,
     coupon: Option<String>,
+    allow_card: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     replacement: Option<ReplacementPreview>,
 }
@@ -411,6 +416,11 @@ fn destination(
     let operating = existing.map_or(account == Account::Operating, |invoice| {
         invoice.destination.as_deref() == Some("operating")
     });
+    if input.allow_card && !operating {
+        return Err(InvoiceError::Invalid(
+            "an IOLTA invoice is paid by ACH only; a card goes with --account operating",
+        ));
+    }
     let request = operating.then(|| OperatingRequest {
         reason: input
             .operating_reason
@@ -431,6 +441,20 @@ fn destination(
         (None, _) => invoice_destinations::choose(route, request.as_ref(), input.advance)?,
     };
     Ok((route, request))
+}
+
+/// How the client may pay `invoice`. Only an Operating invoice takes a card; an IOLTA invoice is paid by ACH.
+fn payment_methods(invoice: &MatterInvoice, allow_card: bool) -> PaymentMethods {
+    if allow_card && invoice.destination.as_deref() == Some("operating") {
+        PaymentMethods::AchOrCard
+    } else {
+        PaymentMethods::AchOnly
+    }
+}
+
+/// Whether a frozen composition lets the client pay by card.
+fn allows_card(composition: &serde_json::Value) -> bool {
+    composition["allow_card"] == true
 }
 
 /// Create the frozen draft in Stripe for the billed Person's Customer,
@@ -461,6 +485,7 @@ async fn in_stripe(
         customer: &customer,
         promotion_code: input.coupon.as_deref(),
         memo,
+        payment_methods: payment_methods(ledger, input.allow_card),
     };
     Ok(stripe.create_composed_draft(ledger.id, &draft).await?.0)
 }
@@ -510,6 +535,9 @@ fn draft_composition(
     });
     if let Some(credit) = &input.credit {
         composition["credit"] = serde_json::json!(credit);
+    }
+    if input.allow_card {
+        composition["allow_card"] = true.into();
     }
     if let Some(preview) = replacement {
         composition["replaces_invoice_id"] = serde_json::json!(preview.original_invoice_id);
@@ -626,6 +654,7 @@ async fn draft(
         invoice,
         line_items,
         coupon: input.coupon.clone(),
+        allow_card: input.allow_card,
         replacement,
     })
 }
@@ -781,11 +810,13 @@ async fn dispatch_to_stripe(
     let sent =
         match current.status.as_str() {
             "draft" => {
+                let (composition, _) = matter_invoices::composed(project, id).await?;
                 stripe
                     .finalize_and_send(
                         invoice.id,
                         &stripe_id,
                         (replacement || approved_at.is_some()).then_some(invoice.amount_cents),
+                        payment_methods(&invoice, allows_card(&composition)),
                     )
                     .await?
             }
@@ -967,6 +998,7 @@ async fn detail(project: Uuid, id: Uuid) -> Result<Draft, InvoiceError> {
         invoice,
         line_items: serde_json::from_value(composition["line_items"].clone()).unwrap_or_default(),
         coupon: composition["coupon"].as_str().map(str::to_owned),
+        allow_card: allows_card(&composition),
         replacement: None,
     })
 }
@@ -1545,6 +1577,43 @@ mod tests {
             destination: Some(destination_name.to_string()),
             inserted_at: now,
             updated_at: now,
+        }
+    }
+
+    /// An IOLTA invoice is paid by ACH only: a new or repeated request for a card is refused, and a stored one is
+    /// ignored when the invoice is sent.
+    #[test]
+    fn only_an_operating_invoice_takes_a_card() {
+        let ach_only = |result: Result<_, InvoiceError>| matches!(result, Err(InvoiceError::Invalid(why)) if why.contains("ACH only"));
+        let unset = base_input(serde_json::json!({"allow_card": true}));
+        let trust = base_input(serde_json::json!({"allow_card": true, "account": "trust"}));
+        let operating = base_input(serde_json::json!({"allow_card": true, "account": "operating"}));
+        assert!(ach_only(destination(None, &unset, Some(route()))));
+        assert!(ach_only(destination(None, &trust, Some(route()))));
+        assert!(ach_only(destination(
+            Some(&sample_invoice("trust")),
+            &operating,
+            Some(route())
+        )));
+        assert!(destination(None, &operating, Some(route())).is_ok());
+
+        let card = draft_composition(&operating, &[], None);
+        assert!(allows_card(&card));
+        let plain = draft_composition(&base_input(serde_json::json!({})), &[], None);
+        assert!(
+            plain.get("allow_card").is_none(),
+            "earlier drafts still replay"
+        );
+        assert!(!allows_card(&plain));
+        for (account, allow_card, expected) in [
+            ("operating", true, PaymentMethods::AchOrCard),
+            ("operating", false, PaymentMethods::AchOnly),
+            ("trust", true, PaymentMethods::AchOnly),
+        ] {
+            assert_eq!(
+                payment_methods(&sample_invoice(account), allow_card),
+                expected
+            );
         }
     }
 
