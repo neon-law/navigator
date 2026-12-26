@@ -147,7 +147,7 @@ mod tests {
         let prefix = "/preview/";
         let source = MediaSource(format!("http://127.0.0.1:12345{prefix}"));
         let request = MediaRequest {
-            workspace: Workspace::open(root.path()).unwrap(),
+            workspace: Workspace::open(root.path(), desktop::files::View::Projects).unwrap(),
             prefix: prefix.into(),
         };
         for (name, signature, kind) in [

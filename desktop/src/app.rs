@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use chrono::Local;
+use desktop::files::View;
 use desktop::{site, ProjectState, Status, Watch};
 use dioxus::desktop::tao::event::Event;
 use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
@@ -130,6 +131,7 @@ async fn sign_in(host: String) -> Result<()> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pane {
     Files,
+    Library,
     Chats,
     Sync,
 }
@@ -150,6 +152,19 @@ fn App() -> Element {
 fn Shell(site: Option<String>) -> Element {
     let mut sync = use_signal(|| SyncMode::Automatic);
     let mut pane = use_signal(|| Pane::Chats);
+    let mut status = use_signal(Status::default);
+    let refreshed = use_memo(move || {
+        let status = status.read();
+        files::Refreshed {
+            count: status.skill_refreshes,
+            missing: status.missing_skills.clone(),
+        }
+    });
+    // Each mode starts its own watch, so it starts from an empty status too.
+    let mut switch = move |mode| {
+        status.set(Status::default());
+        sync.set(mode);
+    };
     let automatic_key = "automatic";
     rsx! {
         style { {STYLE} }
@@ -157,7 +172,7 @@ fn Shell(site: Option<String>) -> Element {
             header { class: "toolbar",
                 h1 { "Navigator" }
                 nav { aria_label: "Navigator views",
-                    for (view, label) in [(Pane::Chats, "Chats"), (Pane::Files, "Files"), (Pane::Sync, "Sync")] {
+                    for (view, label) in [(Pane::Chats, "Chats"), (Pane::Files, "Files"), (Pane::Library, "Library"), (Pane::Sync, "Sync")] {
                         button {
                             key: "{label}",
                             aria_pressed: pane() == view,
@@ -171,7 +186,10 @@ fn Shell(site: Option<String>) -> Element {
                 class: "app-pane",
                 aria_label: "Files",
                 hidden: pane() != Pane::Files,
-                files::Browse {}
+                files::Browse { view: View::Projects, refreshed }
+            }
+            section { class: "app-pane", aria_label: "Library", hidden: pane() != Pane::Library,
+                files::Browse { view: View::Library, refreshed }
             }
             section { class: "app-pane", aria_label: "Chats", hidden: pane() != Pane::Chats, chats::Chats {} }
             section { class: "app-pane sync-pane", aria_label: "Sync", hidden: pane() != Pane::Sync,
@@ -180,7 +198,8 @@ fn Shell(site: Option<String>) -> Element {
                         Sync {
                             key: "{automatic_key}",
                             name: None,
-                            on_site_required: move |()| sync.set(site.clone().map_or(SyncMode::ChooseSite, SyncMode::Site)),
+                            status,
+                            on_site_required: move |()| switch(site.clone().map_or(SyncMode::ChooseSite, SyncMode::Site)),
                             on_change_site: |()| (),
                             on_signed_in: |()| (),
                         }
@@ -189,13 +208,14 @@ fn Shell(site: Option<String>) -> Element {
                         Sync {
                             key: "site-{name}",
                             name: Some(name.clone()),
-                            on_site_required: move |()| sync.set(SyncMode::ChooseSite),
-                            on_change_site: move |()| sync.set(SyncMode::ChooseSite),
-                            on_signed_in: move |()| sync.set(SyncMode::Automatic),
+                            status,
+                            on_site_required: move |()| switch(SyncMode::ChooseSite),
+                            on_change_site: move |()| switch(SyncMode::ChooseSite),
+                            on_signed_in: move |()| switch(SyncMode::Automatic),
                         }
                     },
                     SyncMode::ChooseSite => rsx! {
-                        ChooseSite { on_choose: move |name| sync.set(SyncMode::Site(name)) }
+                        ChooseSite { on_choose: move |name| switch(SyncMode::Site(name)) }
                     },
                 }
             }
@@ -236,11 +256,11 @@ fn ChooseSite(on_choose: EventHandler<String>) -> Element {
 #[component]
 fn Sync(
     name: Option<String>,
+    mut status: Signal<Status>,
     on_site_required: EventHandler<()>,
     on_change_site: EventHandler<()>,
     on_signed_in: EventHandler<()>,
 ) -> Element {
-    let mut status = use_signal(Status::default);
     let mut signing_in = use_signal(|| false);
     let mut notice = use_signal(|| None::<String>);
     let watched = name.clone();
@@ -485,6 +505,15 @@ mod tests {
         assert!(!html.contains(r#"aria-label="Chats" hidden"#), "{html}");
         assert!(html.contains("Starting…"), "{html}");
         assert!(!html.contains("remembered.example.test"), "{html}");
+    }
+
+    #[test]
+    fn the_toolbar_offers_the_library() {
+        let mut dom = VirtualDom::new_with_props(Shell, ShellProps { site: None });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains(">Library</button>"), "{html}");
+        assert!(html.contains(r#"aria-label="Library" hidden"#), "{html}");
     }
 
     #[test]
