@@ -203,6 +203,33 @@ is its Forgejo installation, under the owning Firm's current `<firm-slug>/<code>
 - `navigator` — our own app or the CLI target
 - `gh` — GitHub CLI for PRs
 
+## Devin specific instructions
+
+Devin boots from [`.devin/blueprint.yaml`](.devin/blueprint.yaml), whose `initialize` runs the same
+[`.cursor/install.sh`](.cursor/install.sh) as Cursor and sources its `/etc/profile.d/navigator-*.sh` in every shell. The
+Cursor notes below apply as written. Install leaves an already-running Docker daemon's storage driver alone and builds
+the pinned Dioxus CLI from source when the prebuilt binary needs a newer glibc than the image ships.
+
+Start the PostgreSQL fixture, the worktree runtime, and host `web`:
+
+```bash
+bash .cursor/start.sh
+hudson dev worktree-env up --path "$PWD"
+set -a; source .devx/env; set +a
+cargo run -p neon
+```
+
+From a second shell, run the browser gate against that server. A harness skip is not a pass.
+
+```bash
+set -a; source .devx/env; set +a
+hudson dev browser-e2e
+```
+
+Sign in for authenticated pages through [`open-admin-server`](.agents/skills/open-admin-server/SKILL.md) and
+`navigator site login`. Run `hudson dev worktree-env down --path "$PWD"` before handing off. The executable
+specification for this setup runs with `cargo test -p features --test cloud_agent_environment`.
+
 ## Cursor Cloud specific instructions
 
 A Cursor Cloud Agent boots from [`.cursor/environment.json`](.cursor/environment.json), whose `install` runs
