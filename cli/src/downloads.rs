@@ -340,7 +340,7 @@ pub(crate) fn file_sha256(path: &Path) -> Result<String> {
     sha256_reader(file)
 }
 
-fn sha256_reader(mut reader: impl Read) -> Result<String> {
+pub(crate) fn sha256_reader(mut reader: impl Read) -> Result<String> {
     let mut hasher = sha2::Sha256::new();
     let mut buffer = vec![0u8; 64 * 1024];
     loop {

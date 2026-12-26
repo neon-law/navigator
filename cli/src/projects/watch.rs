@@ -1,7 +1,7 @@
 //! Synchronize Project checkouts and stream pull activity for the desktop watcher.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -297,7 +297,7 @@ async fn verified_navigator_source(root: &Path, source: &str) -> Result<String> 
     Ok(origin.to_owned())
 }
 
-/// Synchronize participating active Projects once, keeping document hydration separate.
+/// Synchronize participating active Projects and their local document copies once.
 /// Without `host`, cover the sites in workspace manifests and saved sessions.
 pub async fn run_sync(host: Option<&str>, dir: &Path, dry_run: bool, verbose: bool) -> ExitCode {
     match sync(host, dir, dry_run, verbose).await {
@@ -337,8 +337,9 @@ async fn sync(host: Option<&str>, dir: &Path, dry_run: bool, verbose: bool) -> R
         let previewed = run_preview(&sites, dir, verbose).await;
         return Ok(if failed { ExitCode::FAILURE } else { previewed });
     }
+    let mut copies = HashMap::new();
     for site in &sites.hosts {
-        match sync_projects(site, None, dir, None, &sites).await {
+        match sync_projects(site, None, dir, None, &sites, Some(&mut copies)).await {
             Ok(issues) => {
                 for (project, error) in issues {
                     eprintln!("navigator sync: Project {project}: {error}");
@@ -394,7 +395,7 @@ async fn sync_once(
     selected: Option<&BTreeSet<String>>,
 ) -> Result<BTreeMap<String, String>> {
     let sites = Sites::read(dir, Some(host))?;
-    let issues = sync_projects(host, code, dir, selected, &sites).await?;
+    let issues = sync_projects(host, code, dir, selected, &sites, None).await?;
     if selected.is_none() {
         sync_workspace(&sites, dir, verbose).await?;
     }
@@ -415,6 +416,7 @@ async fn sync_projects(
     dir: &Path,
     selected: Option<&BTreeSet<String>>,
     sites: &Sites,
+    mut copies: Option<&mut HashMap<PathBuf, String>>,
 ) -> Result<BTreeMap<String, String>> {
     let dir = &ready(dir)?;
     let (base, token) = remote::resolve(Some(host))?;
@@ -441,7 +443,15 @@ async fn sync_projects(
             continue;
         }
         matched = true;
-        if let Err(error) = sync_checkout(dir, &project, &base, &token, selected.is_some()).await {
+        let outcome = async {
+            sync_checkout(dir, &project, &base, &token, selected.is_some()).await?;
+            if let Some(copies) = copies.as_deref_mut() {
+                let failed = update_documents(dir, &project, &base, &token, copies, false).await?;
+                ensure!(failed == 0, "{failed} documents did not download");
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        if let Err(error) = outcome.await {
             issues.insert(project.code, format!("{error:#}"));
         }
     }
@@ -1331,8 +1341,8 @@ pub(super) async fn command(dir: &Path, program: &str, args: &[&str]) -> Result<
 }
 
 fn digest(path: &Path) -> Result<Option<String>> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(model::documents::sha256_hex(&bytes))),
+    match std::fs::File::open(path) {
+        Ok(file) => crate::downloads::sha256_reader(file).map(Some),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
     }
@@ -1362,24 +1372,37 @@ async fn hydrate(
         current.is_none() || current.as_ref() == copies.get(&target),
         "local document differs from the last verified copy; left in place"
     );
-    let bytes = if let Some(authority) = pointer.authority_id {
-        client.download_authority_archive(authority).await?
-    } else {
-        client
-            .download_revision(pointer.current_version.asset_id)
-            .await?
-    };
-    ensure!(
-        model::documents::sha256_hex(&bytes) == *expected
-            && i64::try_from(bytes.len())? == pointer.current_version.size_bytes,
-        "download does not match the document pointer"
-    );
     let parent = target
         .parent()
         .expect("invariant: a pull target is a file below the checkout");
     std::fs::create_dir_all(parent)?;
-    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
-    staged.write_all(&bytes)?;
+    let mut staged = tempfile::Builder::new()
+        .prefix(".navigator-pull-")
+        .suffix(".local")
+        .tempfile_in(parent)?;
+    raw_document_is_git_ignored(root, staged.path())?;
+    let size = u64::try_from(pointer.current_version.size_bytes)?;
+    if let Some(authority) = pointer.authority_id {
+        staged.write_all(&client.download_authority_archive(authority).await?)?;
+    } else {
+        let mut response = client
+            .download_revision_response(pointer.current_version.asset_id)
+            .await?;
+        let mut remaining = size;
+        while let Some(chunk) = response.chunk().await.context("read revision bytes")? {
+            remaining = remaining
+                .checked_sub(chunk.len() as u64)
+                .context("download does not match the document pointer")?;
+            staged.write_all(&chunk)?;
+        }
+    }
+    let staged_file = staged.as_file_mut();
+    staged_file.rewind()?;
+    ensure!(
+        staged_file.metadata()?.len() == size
+            && crate::downloads::sha256_reader(staged_file)? == *expected,
+        "download does not match the document pointer"
+    );
     ensure_pull_target_is_safe(root, &target)?;
     raw_document_is_git_ignored(root, &target)?;
     ensure_document_path_is_safe(root, &pointer_path, false, true)?;
@@ -2053,12 +2076,14 @@ exec '{}' "$@"
         let dir = root.canonicalize()?;
         std::fs::write(checkout.join(".gitignore"), "/documents/\n")?;
         std::fs::create_dir_all(checkout.join("blobs"))?;
-        let sha256 = model::documents::sha256_hex(b"sample");
+        let video = vec![b'x'; 384 * 1024];
+        let sha256 = model::documents::sha256_hex(&video);
+        let size = video.len();
         let pointer = format!(
             "kind: unclassified\nvisibility: client\ncurrent_version:\n  version: 1\n  \
-             asset_id: {id}\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {sha256}\n  size_bytes: 6\n",
+             asset_id: {id}\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {sha256}\n  size_bytes: {size}\n",
         );
-        std::fs::write(checkout.join("blobs/sample.pdf.yaml"), pointer)?;
+        std::fs::write(checkout.join("blobs/sample.mp4.yaml"), pointer)?;
         let (base, token) = remote::resolve(Some(&host))?;
         let project = visible_projects(&base, &token).await?.remove(0);
         let mut copies = HashMap::new();
@@ -2066,21 +2091,19 @@ exec '{}' "$@"
         assert_eq!(failed, 1);
         assert!(copies.is_empty());
         poll(&dir, Some(&host), &mut copies, true, true).await?;
-        let target = checkout.join("documents/sample.pdf");
+        let target = checkout.join("documents/sample.mp4");
         assert!(!target.exists());
         Mock::given(method("GET"))
             .and(path(format!(
                 "/app/projects/matter/documents/{id}/download"
             )))
-            .respond_with(ResponseTemplate::new(200).set_body_string("sample"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(video.clone(), "video/mp4"))
             .expect(2)
             .mount(&server)
             .await;
         poll(&dir, Some(&host), &mut copies, false, true).await?;
         poll(&dir, Some(&host), &mut copies, false, true).await?;
-        std::fs::remove_file(&target)?;
-        poll(&dir, Some(&host), &mut copies, false, false).await?;
-        assert_eq!(std::fs::read_to_string(&target)?, "sample");
+        assert_one_shot_sync_downloads_and_preserves_edits(&dir, &host, &target, &video).await?;
 
         // A release sync refuses the same checkout while Git rewrites its
         // destination, and leaves out a Project the release did not select.
@@ -2090,6 +2113,32 @@ exec '{}' "$@"
             assert_eq!(issues.len(), refused);
             assert!(issues.values().all(|issue| issue.contains("rewritten")));
         }
+        Ok(())
+    }
+
+    async fn assert_one_shot_sync_downloads_and_preserves_edits(
+        dir: &Path,
+        host: &str,
+        target: &Path,
+        video: &[u8],
+    ) -> Result<()> {
+        std::fs::remove_file(target)?;
+        assert_eq!(
+            run_sync(Some(host), dir, true, false).await,
+            ExitCode::SUCCESS
+        );
+        assert!(!target.exists());
+        assert_eq!(
+            run_sync(Some(host), dir, false, false).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(std::fs::read(target)?, video);
+        std::fs::write(target, "local edit")?;
+        assert_eq!(
+            run_sync(Some(host), dir, false, false).await,
+            ExitCode::FAILURE
+        );
+        assert_eq!(std::fs::read_to_string(target)?, "local edit");
         Ok(())
     }
 
@@ -2275,6 +2324,11 @@ exec '{}' "$@"
             error.to_string().to_ascii_lowercase().contains("directory"),
             "{error}"
         );
+        let file = temp.path().join("file");
+        std::fs::write(&file, "synthetic")?;
+        let error = digest(&file.join("child")).unwrap_err();
+        let kind = error.downcast_ref::<std::io::Error>().unwrap().kind();
+        assert_eq!(kind, std::io::ErrorKind::NotADirectory);
         Ok(())
     }
 
@@ -2319,14 +2373,13 @@ exec '{}' "$@"
         std::fs::create_dir_all(root.join("blobs/exhibits"))?;
         let asset = Uuid::now_v7();
         let authority = Uuid::now_v7();
-        std::fs::write(
-            root.join(relative),
-            format!(
-                "kind: \"\"\nvisibility: internal\nauthority_id: {authority}\ncurrent_version:\n  version: 1\n  \
-                 asset_id: {asset}\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {}\n  size_bytes: 4\n",
-                "ab".repeat(32)
-            ),
-        ).unwrap();
+        let pointer = format!(
+            "visibility: internal\ncurrent_version:\n  version: 1\n  \
+             asset_id: {asset}\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {}\n  size_bytes: 4\n",
+            "ab".repeat(32)
+        );
+        let archive_pointer = format!("kind: \"\"\nauthority_id: {authority}\n{pointer}");
+        std::fs::write(root.join(relative), archive_pointer)?;
         Mock::given(method("GET"))
             .and(path(format!("/app/api/authorities/{authority}/archive")))
             .respond_with(ResponseTemplate::new(200).set_body_string("nope"))
@@ -2338,6 +2391,28 @@ exec '{}' "$@"
         assert!(error
             .to_string()
             .contains("does not match the document pointer"));
+        let revision_pointer = format!("kind: unclassified\n{pointer}");
+        std::fs::write(root.join(relative), revision_pointer)?;
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/app/projects/sample-matter/documents/{asset}/download"
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_string("too long"))
+            .mount(&server)
+            .await;
+        let error = hydrate(root, relative, &client, &mut copies)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("does not match the document pointer"),
+            "{error:#}"
+        );
+        assert_eq!(
+            std::fs::read_dir(root.join("documents/exhibits"))?.count(),
+            0
+        );
         Ok(())
     }
 

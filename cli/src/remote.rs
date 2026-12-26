@@ -2079,6 +2079,20 @@ impl DocumentClient {
     /// to a signed storage URL (production) transparently; `FsStorage`
     /// (local dev) streams bytes directly from the same route.
     pub async fn download_revision(&self, asset_id: Uuid) -> Result<Vec<u8>> {
+        Ok(self
+            .download_revision_response(asset_id)
+            .await?
+            .bytes()
+            .await
+            .context("read revision bytes")?
+            .to_vec())
+    }
+
+    /// Open a revision response so the workspace sync can write it in chunks.
+    pub(crate) async fn download_revision_response(
+        &self,
+        asset_id: Uuid,
+    ) -> Result<reqwest::Response> {
         let url = format!(
             "{}/app/projects/{}/documents/{asset_id}/download",
             self.base, self.project_code
@@ -2098,11 +2112,7 @@ impl DocumentClient {
                 first_line(&text)
             ));
         }
-        Ok(response
-            .bytes()
-            .await
-            .context("read revision bytes")?
-            .to_vec())
+        Ok(response)
     }
 
     /// Fetch an Authority's archived bytes through its read door

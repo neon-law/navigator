@@ -1436,8 +1436,9 @@ still need attention before it starts workspace work.
 Sync clones missing checkouts with `jj git clone --colocate` and colocates clean existing Git directories with jj. It
 checks the Project and host in the manifest and fetches bookmarks from the recorded origin. Existing push settings stay
 in place. The contributor authenticates to the origin with their own forge account. Local edits and conflicts prevent
-working-copy advancement. Unsafe paths skip the checkout. Closed checkouts stay on disk. Document hydration uses
-`project sync` or `project watch` with the caller's document permissions.
+working-copy advancement. Unsafe paths skip the checkout. Closed checkouts stay on disk. `navigator sync` and
+`project watch` download verified copies of Project documents under `documents/` using the caller's document
+permissions. A local edit stays in place when the copies differ.
 
 Run `navigator project watch --checkouts-only` as a login or scheduled process to keep repositories current without
 downloading document revisions. It polls every 30 seconds and advances an empty working copy when its parent is an
