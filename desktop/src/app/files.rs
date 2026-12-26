@@ -2,8 +2,11 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 
-use desktop::files::{home_label, Entry, MediaKind, Preview as Contents, View, Workspace};
+use desktop::files::{
+    home_label, is_markdown, Entry, MediaKind, Preview as Contents, View, Workspace,
+};
 use desktop::markdown::Markdown;
 use dioxus::prelude::*;
 use lsp_types::{DiagnosticSeverity, NumberOrString};
@@ -215,7 +218,10 @@ fn Preview(path: PathBuf) -> Element {
         .display();
     rsx! {
         div { class: "editor-tab", title: "{title}", "{filename}" }
-        div { class: "editor-path", "{title}" }
+        div { class: "editor-path",
+            span { "{title}" }
+            if is_markdown(&path) { OpenInZed { path: path.clone() } }
+        }
         match &*contents.read() {
             Some(Ok(Contents::Media(kind))) => rsx! {
                 MediaPreview { path: path.clone(), kind: *kind, filename: filename.to_string() }
@@ -236,6 +242,50 @@ fn Preview(path: PathBuf) -> Element {
             None => rsx! { p { class: "panel-message", role: "status", "Reading file…" } },
         }
     }
+}
+
+/// macOS finds the app by its identifier, so Zed's command-line tool is not needed.
+const ZED: &str = "dev.zed.Zed";
+
+#[component]
+fn OpenInZed(path: PathBuf) -> Element {
+    let workspace = use_context::<Workspace>();
+    let mut problem = use_signal(|| None::<String>);
+    let open = move |_| {
+        let workspace = workspace.clone();
+        let path = path.clone();
+        async move {
+            let opened = read_disk(move || {
+                let file = workspace.markdown(&path)?;
+                Command::new("/usr/bin/open")
+                    .args(["-b", ZED])
+                    .arg(file)
+                    .output()
+            });
+            problem.set(
+                opened
+                    .await
+                    .map_or_else(Some, |output| zed_problem(&output)),
+            );
+        }
+    };
+    rsx! {
+        if let Some(problem) = problem() { span { class: "alert", role: "alert", "{problem}" } }
+        button { class: "sidebar-action", onclick: open, "Open in Zed" }
+    }
+}
+
+/// What to tell the person when macOS did not open the file.
+fn zed_problem(output: &Output) -> Option<String> {
+    if output.status.success() {
+        return None;
+    }
+    let error = String::from_utf8_lossy(&output.stderr);
+    Some(if error.contains(ZED) {
+        "Zed is not installed. Install it from zed.dev, then try again.".into()
+    } else {
+        format!("Zed could not open this file. {}", error.trim())
+    })
 }
 
 #[component]
@@ -418,6 +468,45 @@ mod tests {
             dom.render_immediate(&mut dioxus::core::NoOpMutations);
         }
         dioxus_ssr::render(&dom)
+    }
+
+    #[component]
+    fn Selected(workspace: Workspace, path: PathBuf) -> Element {
+        use_context_provider(|| workspace);
+        let _ = use_context_provider(|| Err::<MediaSource, _>("No media here".to_owned()));
+        rsx! { Preview { path } }
+    }
+
+    #[test]
+    fn only_markdown_offers_zed() {
+        let root = tempfile::tempdir().unwrap();
+        for (path, offered) in [
+            ("sample/drafts/letter.md", true),
+            ("sample/documents/letter.pdf", false),
+        ] {
+            let workspace = Workspace::open(root.path(), View::Projects).unwrap();
+            let path = path.into();
+            let mut dom = VirtualDom::new_with_props(Selected, SelectedProps { workspace, path });
+            dom.rebuild_in_place();
+            let html = dioxus_ssr::render(&dom);
+            assert_eq!(html.contains("Open in Zed"), offered, "{html}");
+        }
+    }
+
+    #[test]
+    fn a_missing_zed_is_named() {
+        let open = |script: &str| {
+            let output = Command::new("sh").args(["-c", script]).output().unwrap();
+            zed_problem(&output)
+        };
+        assert_eq!(open("exit 0"), None);
+        let missing = open("echo 'no application with bundle identifier dev.zed.Zed.' >&2; exit 1");
+        assert!(missing.unwrap().starts_with("Zed is not installed."));
+        let other = open("echo 'The file cannot be opened.' >&2; exit 1").unwrap();
+        assert_eq!(
+            other,
+            "Zed could not open this file. The file cannot be opened."
+        );
     }
 
     #[tokio::test]

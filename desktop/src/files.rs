@@ -155,6 +155,13 @@ impl MediaKind {
     }
 }
 
+/// Whether the file previews as Markdown and opens in a Markdown editor.
+#[must_use]
+pub fn is_markdown(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
+}
+
 fn media_header(file: &mut File) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(MEDIA_HEADER_LIMIT).read_to_end(&mut bytes)?;
@@ -195,6 +202,7 @@ impl View {
 #[derive(Clone)]
 pub struct Workspace {
     root: Arc<OwnedFd>,
+    path: PathBuf,
     view: View,
 }
 
@@ -209,7 +217,8 @@ impl Workspace {
         // Strip trailing separators and "." so NOFOLLOW also applies to the root.
         let path: PathBuf = path.components().collect();
         Ok(Self {
-            root: Arc::new(fs::open(path, DIR_FLAGS, Mode::empty())?),
+            root: Arc::new(fs::open(&path, DIR_FLAGS, Mode::empty())?),
+            path,
             view,
         })
     }
@@ -371,14 +380,20 @@ impl Workspace {
         }
         let source =
             String::from_utf8(bytes).map_err(|_| invalid_data("This file is not UTF-8 text"))?;
-        let markdown = path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
-            ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
-        });
-        Ok(if markdown {
+        Ok(if is_markdown(path) {
             Preview::Markdown(Markdown::new(path, source))
         } else {
             Preview::Text(source)
         })
+    }
+
+    /// Where a Markdown file in this view is on disk, for an editor to open.
+    pub fn markdown(&self, path: &Path) -> io::Result<PathBuf> {
+        if !is_markdown(path) {
+            return Err(invalid_data("This file is not Markdown"));
+        }
+        self.file(path)?;
+        Ok(self.path.join(path))
     }
 
     /// Open a PDF or video from the Files view, positioned at its start.
@@ -572,6 +587,44 @@ mod tests {
 
         symlink(root.path().join(".firm"), root.path().join(".firm-library")).unwrap();
         assert!(workspace.firms().is_err());
+    }
+
+    #[test]
+    fn only_markdown_in_the_view_resolves_to_its_file_on_disk() {
+        let root = tempfile::tempdir().unwrap();
+        for path in [
+            "sample/drafts/letter.md",
+            "sample/documents/letter.pdf",
+            "sample/notes/private.md",
+            ".firm/sample-firm/AGENTS.md",
+        ] {
+            write(root.path(), path);
+        }
+        symlink(
+            root.path().join("sample/notes/private.md"),
+            root.path().join("sample/drafts/link.md"),
+        )
+        .unwrap();
+        for (view, path) in [
+            (View::Projects, "sample/drafts/letter.md"),
+            (View::Library, ".firm/sample-firm/AGENTS.md"),
+        ] {
+            let workspace = Workspace::open(root.path(), view).unwrap();
+            assert_eq!(
+                workspace.markdown(Path::new(path)).unwrap(),
+                root.path().join(path)
+            );
+        }
+        let projects = Workspace::open(root.path(), View::Projects).unwrap();
+        for path in [
+            "sample/documents/letter.pdf",
+            "sample/drafts/link.md",
+            "sample/drafts/removed.md",
+            "sample/notes/private.md",
+            ".firm/sample-firm/AGENTS.md",
+        ] {
+            assert!(projects.markdown(Path::new(path)).is_err(), "{path}");
+        }
     }
 
     #[test]
