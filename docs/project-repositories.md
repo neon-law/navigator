@@ -1361,6 +1361,12 @@ navigator project setup <code>
 
 Use `navigator project status <code>` for workspace progress or `navigator project gate` to validate a checkout.
 
+### Check what clients can open for a Project
+
+Run `navigator project portal-link <code>` for the Project's Brand portal link and the client DRI's sign-in address.
+`--all` lists the open and closed Projects where you have firm-side participation. `--json` returns structured output.
+The read identifies a placeholder address or an unavailable serving host.
+
 ### Invite an accepted Legal Plan member
 
 A participating lawyer can run `navigator project invite <code>` after confirming the plan acceptance. The command

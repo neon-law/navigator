@@ -275,6 +275,7 @@ fn projects_help_lists_the_project_workspace_verbs() {
             "packet",
             "pages",
             "participant",
+            "portal-link",
             "rate",
             "reconcile-retainer",
             "reference",

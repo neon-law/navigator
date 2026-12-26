@@ -3755,6 +3755,27 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/portal-links": {
+          "get": {
+            "x-mcp-tool": "project_portal_link",
+            "summary": "Read client Matter Page links",
+            "description": "Lists Projects in the lawyer's firm-side participation, including closed Projects. Each result has the Brand, its portal URL or a reason it is unavailable, and the client DRI's sign-in address when available.",
+            "parameters": [{ "name": "project", "in": "query", "schema": { "type": "string" }, "description": "Project code. Omit to list all accessible Projects." }],
+            "responses": {
+              "200": { "description": "Project portal links", "content": { "application/json": {
+                "schema": { "type": "array", "items": { "type": "object", "properties": {
+                  "project_code": { "type": "string" }, "brand": { "type": "string" },
+                  "portal_url": { "type": ["string", "null"], "format": "uri" },
+                  "host_gap": { "enum": ["no_serving_host", "wrong_brand_host", null] },
+                  "sign_in_email": { "type": ["string", "null"] }, "placeholder_address": { "type": "boolean" }
+                } } }
+              } } },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Lawyer tier required" },
+              "404": { "description": "No Project in firm-side participation scope" }
+            }
+          }
+        },
         "/app/api/projects/{id}/portal-invitation": {
           "get": {
             "summary": "Read invitation details for an accepted Legal Plan Project",
