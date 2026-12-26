@@ -1085,6 +1085,13 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "inbox_message_note",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "inbox_triage",
         "kind": "table",
         "accessible": true

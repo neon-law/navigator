@@ -338,6 +338,11 @@ pub fn routes(
         .route("/app/inbox/mailboxes", post(crate::inbox_workspace_actions::create_mailbox))
         .route("/app/inbox/mailboxes/{mailbox}/access", post(crate::inbox_workspace_actions::set_grant))
         .route("/app/inbox/{conversation_id}/work", post(crate::inbox_workspace_actions::update_work))
+        .route("/app/inbox/{conversation_id}/notes", get(crate::inbox_workspace_actions::list_notes))
+        .route(
+            "/app/inbox/{conversation_id}/messages/{message_id}/notes",
+            post(crate::inbox_workspace_actions::add_note),
+        )
         .route(
             "/app/inbox/{conversation_id}/gmail/archive",
             post(crate::gmail_inbox_archive::start),

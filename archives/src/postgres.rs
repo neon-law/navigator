@@ -186,6 +186,7 @@ pub const POSTGRES_TABLES: &[&str] = &[
     "inbox_delivery_attempt",
     "inbox_draft_submission",
     "inbox_message_asset",
+    "inbox_message_note",
     "inbox_triage",
     "inbox_attachment_receipt",
     "inbox_attachment_filing",

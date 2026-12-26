@@ -15,11 +15,11 @@ use super::inbox as pg_inbox;
 use super::PostgresDb;
 use crate::application_store::ApplicationStore;
 use crate::firms::{self, NewFirm};
-use crate::inbox::{channel, delivery, direction, purpose, InboxError, IngestInbound};
+use crate::inbox::{channel, delivery, direction, notes, purpose, InboxError, IngestInbound};
 use crate::persons::{self, NewPerson, Role};
 use crate::postgres::fixtures::{connect, fresh_schema};
 use crate::projects::{self, NewProject};
-use crate::test_support::seed_entity;
+use crate::test_support::{hide_table, restore_table, seed_entity};
 use uuid::Uuid;
 
 /// The `OutboundTransport` that fails the test if anything is dispatched.
@@ -2989,6 +2989,157 @@ async fn assigned_email(fixture: &Fixture, provider_id: &str) -> crate::inbox::I
     .await
     .unwrap();
     ingested
+}
+
+async fn unfiled_email(
+    f: &Fixture,
+    provider_id: &str,
+    sender: &str,
+) -> crate::inbox::IngestedInbound {
+    let input = inbound(
+        f.firm,
+        channel::EMAIL,
+        "inbox@example.com",
+        provider_id,
+        sender,
+    );
+    pg_inbox::ingest_inbound_on(&f.pg, &f.db, &input)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_message_note_survives_filing_and_stays_out_of_messages_and_communications() {
+    let f = fixture().await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let first = unfiled_email(&f, "note-anchor", "first@example.com").await;
+        let other = unfiled_email(&f, "note-other", "second@example.com").await;
+        let body = "Synthetic private note";
+        let note = |message_id, body| notes::NewMessageNote {
+            id: Uuid::from_u128(7),
+            conversation_id: first.conversation_id,
+            message_id,
+            body,
+        };
+        assert!(matches!(
+            notes::add(&f.db, f.owner, &note(first.message_id, "  ")).await,
+            Err(InboxError::Empty)
+        ));
+        assert_ne!(other.conversation_id, first.conversation_id);
+        assert!(matches!(
+            notes::add(&f.db, f.owner, &note(other.message_id, body)).await,
+            Err(InboxError::NotFound)
+        ));
+        let saved = notes::add(&f.db, f.owner, &note(first.message_id, body))
+            .await
+            .unwrap();
+        assert_eq!(saved.author_person_id, f.owner);
+        assert_eq!(
+            notes::add(&f.db, f.owner, &note(first.message_id, body))
+                .await
+                .unwrap(),
+            saved
+        );
+        assert!(matches!(
+            notes::add(&f.db, f.owner, &note(first.message_id, "Changed")).await,
+            Err(InboxError::Invalid(_))
+        ));
+        pg_inbox::assign_on(&f.pg, &f.db, f.owner, first.conversation_id, f.project)
+            .await
+            .unwrap();
+        let listed = notes::list(&f.db, f.lawyer, first.conversation_id)
+            .await
+            .unwrap();
+        assert_eq!(listed, [saved]);
+        let client = persons::create(
+            &f.db,
+            &NewPerson::with_role("Synthetic Client", "note-client@example.test", Role::Client),
+        )
+        .await
+        .unwrap()
+        .id;
+        assert!(matches!(
+            notes::list(&f.db, client, first.conversation_id).await,
+            Err(InboxError::Denied)
+        ));
+        let copies: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM message WHERE body = $1)
+                  + (SELECT count(*) FROM communication WHERE body = $1)",
+        )
+        .bind(body)
+        .fetch_one(f.pg.pool())
+        .await
+        .unwrap();
+        assert_eq!(copies, 0);
+        sqlx::query(
+            "UPDATE person_project_role SET participation = 'client', is_lawyer_dri = false
+             WHERE person_id = $1 AND project_id = $2",
+        )
+        .bind(f.lawyer)
+        .bind(f.project)
+        .execute(f.pg.pool())
+        .await
+        .unwrap();
+        assert!(matches!(
+            notes::list(&f.db, f.lawyer, first.conversation_id).await,
+            Err(InboxError::Denied)
+        ));
+        assert!(matches!(
+            notes::add(&f.db, f.lawyer, &note(first.message_id, body)).await,
+            Err(InboxError::Denied)
+        ));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_message_note_on_an_unfiled_firm_conversation_needs_intake_access() {
+    let f = fixture().await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let unfiled = unfiled_email(&f, "note-intake", "first@example.com").await;
+        let outsider = persons::create(
+            &f.db,
+            &NewPerson::with_role("Synthetic Clerk", "note-clerk@example.test", Role::Clerk),
+        )
+        .await
+        .unwrap()
+        .id;
+        assert!(matches!(
+            notes::list(&f.db, outsider, unfiled.conversation_id).await,
+            Err(InboxError::Denied)
+        ));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn message_note_storage_failures_are_errors_and_never_an_empty_list() {
+    let f = fixture().await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let email = unfiled_email(&f, "note-storage", "first@example.com").await;
+        let note = notes::NewMessageNote {
+            id: Uuid::from_u128(7),
+            conversation_id: email.conversation_id,
+            message_id: email.message_id,
+            body: "Synthetic private note",
+        };
+        for (table, reader) in [
+            ("inbox_message_note", f.owner),
+            ("person_firm_role", f.lawyer),
+        ] {
+            hide_table(&f.pg, table).await;
+            assert!(matches!(
+                notes::list(&f.db, reader, email.conversation_id).await,
+                Err(InboxError::Db(_))
+            ));
+            assert!(matches!(
+                notes::add(&f.db, reader, &note).await,
+                Err(InboxError::Db(_))
+            ));
+            restore_table(&f.pg, table).await;
+        }
+    })
+    .await;
 }
 
 #[tokio::test]

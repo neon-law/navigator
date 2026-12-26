@@ -3,10 +3,10 @@
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::{Extension, Form};
+use axum::{Extension, Form, Json};
 use serde::Deserialize;
 use store::application_store::ApplicationStore;
-use store::inbox::{self, mailboxes, work::WorkChange, InboxError};
+use store::inbox::{self, mailboxes, notes, work::WorkChange, InboxError};
 use uuid::Uuid;
 
 use crate::inbox::{actor_id, redirect_error};
@@ -206,6 +206,54 @@ pub async fn update_work(
             }
         }
         Err(_) => redirect_error(&back, "Inbox work could not be updated."),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NoteForm {
+    submission_id: Uuid,
+    body: String,
+}
+
+/// `POST /app/inbox/{conversation_id}/messages/{message_id}/notes`
+pub async fn add_note(
+    State(db): State<ApplicationStore>,
+    session: Option<Extension<SessionData>>,
+    Path((conversation_id, message_id)): Path<(Uuid, Uuid)>,
+    Form(form): Form<NoteForm>,
+) -> Response {
+    let Some(actor) = actor_id(session) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let back = format!("/app/inbox/{conversation_id}");
+    let note = notes::NewMessageNote {
+        id: form.submission_id,
+        conversation_id,
+        message_id,
+        body: &form.body,
+    };
+    match notes::add(&db, actor, &note).await {
+        Ok(_) => Redirect::to(&back).into_response(),
+        Err(InboxError::NotFound | InboxError::Denied) => StatusCode::NOT_FOUND.into_response(),
+        Err(InboxError::Empty) => redirect_error(&back, "Write a note before saving."),
+        Err(InboxError::Invalid(message)) => redirect_error(&back, &message),
+        Err(_) => redirect_error(&back, "The note could not be saved."),
+    }
+}
+
+/// `GET /app/inbox/{conversation_id}/notes`
+pub async fn list_notes(
+    State(db): State<ApplicationStore>,
+    session: Option<Extension<SessionData>>,
+    Path(conversation_id): Path<Uuid>,
+) -> Response {
+    let Some(actor) = actor_id(session) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match notes::list(&db, actor, conversation_id).await {
+        Ok(notes) => Json(notes).into_response(),
+        Err(InboxError::NotFound | InboxError::Denied) => StatusCode::NOT_FOUND.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
@@ -410,6 +458,113 @@ mod tests {
             );
         })
         .await;
+    }
+
+    async fn save_note(
+        db: &ApplicationStore,
+        actor: &SessionData,
+        path: (Uuid, Uuid),
+        submission: u128,
+        body: &str,
+    ) -> Response {
+        add_note(
+            State(db.clone()),
+            Some(Extension(actor.clone())),
+            Path(path),
+            Form(NoteForm {
+                submission_id: Uuid::from_u128(submission),
+                body: body.into(),
+            }),
+        )
+        .await
+    }
+
+    async fn read_notes(
+        db: &ApplicationStore,
+        actor: &SessionData,
+        conversation: Uuid,
+    ) -> Response {
+        list_notes(
+            State(db.clone()),
+            Some(Extension(actor.clone())),
+            Path(conversation),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn message_notes_follow_the_shared_mailbox_roster() {
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let (firm, admin) =
+                store::test_support::seed_firm_with_new_brand(&db, "note-test").await;
+            let admin = signed_in(admin, Role::Admin);
+            let actor = teammate(&db, firm).await;
+            let person = actor.person_id.unwrap();
+            let mailbox = create_group(firm, &admin).await;
+            let conversation = group_message(&db, firm, mailbox).await;
+            change_roster(&db, &admin, mailbox, person, false).await;
+            let message = inbox::intake_detail(&db, person, conversation)
+                .await
+                .unwrap()
+                .messages[0]
+                .id;
+            let path = (conversation, message);
+            let location =
+                |response: Response| response.headers()[LOCATION].to_str().unwrap().to_string();
+            for _ in 0..2 {
+                assert_eq!(
+                    location(save_note(&db, &actor, path, 1, "Synthetic note").await),
+                    format!("/app/inbox/{conversation}")
+                );
+            }
+            assert!(location(save_note(&db, &actor, path, 2, " ").await).contains("?error=Write"));
+            assert!(
+                location(save_note(&db, &actor, path, 1, "Other").await).contains("?error=This")
+            );
+            let listed = read_notes(&db, &actor, conversation).await;
+            assert_eq!(listed.status(), StatusCode::OK);
+            let listed = axum::body::to_bytes(listed.into_body(), 4096)
+                .await
+                .unwrap();
+            let listed: serde_json::Value = serde_json::from_slice(&listed).unwrap();
+            assert_eq!(listed.as_array().unwrap().len(), 1);
+            assert_eq!(listed[0]["message_id"], message.to_string());
+            assert_eq!(listed[0]["author_name"], "Synthetic Lawyer");
+            change_roster(&db, &admin, mailbox, person, true).await;
+            for refused in [
+                save_note(&db, &actor, path, 3, "Synthetic note").await,
+                read_notes(&db, &actor, conversation).await,
+            ] {
+                assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn message_notes_refuse_a_visitor_and_report_a_store_failure() {
+        let db = ApplicationStore::uninitialized();
+        let form = NoteForm {
+            submission_id: Uuid::nil(),
+            body: "Synthetic note".into(),
+        };
+        let path = (Uuid::nil(), Uuid::nil());
+        for refused in [
+            add_note(State(db.clone()), None, Path(path), Form(form)).await,
+            list_notes(State(db.clone()), None, Path(path.0)).await,
+        ] {
+            assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+        }
+        let actor = signed_in(Uuid::nil(), Role::Lawyer);
+        let failed = save_note(&db, &actor, path, 1, "Synthetic note").await;
+        assert!(failed.headers()[LOCATION]
+            .to_str()
+            .unwrap()
+            .contains("?error=The"));
+        assert_eq!(
+            read_notes(&db, &actor, path.0).await.status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
     }
 
     #[tokio::test]
