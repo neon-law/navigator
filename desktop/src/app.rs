@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use chrono::Local;
-use desktop::{has_checkouts, site, ProjectState, Status, Watch};
+use desktop::{site, ProjectState, Status, Watch};
 use dioxus::desktop::tao::event::Event;
 use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 use dioxus::prelude::*;
@@ -64,7 +64,7 @@ fn stop_watch() {
 }
 
 /// Start the watch in place of any running one; the lines end when it does.
-/// Without a host it covers every site the workspace's checkouts name.
+/// Without a host the command discovers sites from checkouts and saved sessions.
 fn start_watch(host: Option<&str>) -> Result<UnboundedReceiver<String>> {
     stop_watch();
     let mut child = navigator()
@@ -101,11 +101,6 @@ fn request_sync() -> Result<bool> {
     }
 }
 
-/// Whether `~/Navigator` already holds a checkout that names its site.
-fn workspace_names_sites() -> bool {
-    std::env::home_dir().is_some_and(|home| has_checkouts(&home.join("Navigator")))
-}
-
 fn site_file() -> Option<PathBuf> {
     Some(std::env::home_dir()?.join("Library/Application Support/Navigator/site"))
 }
@@ -139,16 +134,23 @@ enum Pane {
     Sync,
 }
 
-#[component]
-fn App() -> Element {
-    let automatic = use_hook(workspace_names_sites);
-    rsx! { Shell { site: saved_site(), automatic } }
+#[derive(Clone, PartialEq)]
+enum SyncMode {
+    Automatic,
+    Site(String),
+    ChooseSite,
 }
 
 #[component]
-fn Shell(site: Option<String>, automatic: bool) -> Element {
-    let host = use_signal(|| site);
+fn App() -> Element {
+    rsx! { Shell { site: saved_site() } }
+}
+
+#[component]
+fn Shell(site: Option<String>) -> Element {
+    let mut sync = use_signal(|| SyncMode::Automatic);
     let mut pane = use_signal(|| Pane::Chats);
+    let automatic_key = "automatic";
     rsx! {
         style { {STYLE} }
         main { class: "app-shell",
@@ -173,10 +175,28 @@ fn Shell(site: Option<String>, automatic: bool) -> Element {
             }
             section { class: "app-pane", aria_label: "Chats", hidden: pane() != Pane::Chats, chats::Chats {} }
             section { class: "app-pane sync-pane", aria_label: "Sync", hidden: pane() != Pane::Sync,
-                match host() {
-                    _ if automatic => rsx! { Sync { name: None, host } },
-                    Some(name) => rsx! { Sync { key: "{name}", name: Some(name.clone()), host } },
-                    None => rsx! { ChooseSite { host } },
+                match sync() {
+                    SyncMode::Automatic => rsx! {
+                        Sync {
+                            key: "{automatic_key}",
+                            name: None,
+                            on_site_required: move |()| sync.set(site.clone().map_or(SyncMode::ChooseSite, SyncMode::Site)),
+                            on_change_site: |()| (),
+                            on_signed_in: |()| (),
+                        }
+                    },
+                    SyncMode::Site(name) => rsx! {
+                        Sync {
+                            key: "site-{name}",
+                            name: Some(name.clone()),
+                            on_site_required: move |()| sync.set(SyncMode::ChooseSite),
+                            on_change_site: move |()| sync.set(SyncMode::ChooseSite),
+                            on_signed_in: move |()| sync.set(SyncMode::Automatic),
+                        }
+                    },
+                    SyncMode::ChooseSite => rsx! {
+                        ChooseSite { on_choose: move |name| sync.set(SyncMode::Site(name)) }
+                    },
                 }
             }
         }
@@ -184,7 +204,7 @@ fn Shell(site: Option<String>, automatic: bool) -> Element {
 }
 
 #[component]
-fn ChooseSite(host: Signal<Option<String>>) -> Element {
+fn ChooseSite(on_choose: EventHandler<String>) -> Element {
     let mut error = use_signal(|| None::<String>);
     rsx! {
         h1 { "Navigator" }
@@ -199,7 +219,7 @@ fn ChooseSite(host: Signal<Option<String>>) -> Element {
                     return;
                 };
                 match save_site(&name) {
-                    Ok(()) => host.set(Some(name)),
+                    Ok(()) => on_choose.call(name),
                     Err(failure) => error.set(Some(format!("{failure:#}"))),
                 }
             },
@@ -214,7 +234,12 @@ fn ChooseSite(host: Signal<Option<String>>) -> Element {
 }
 
 #[component]
-fn Sync(name: Option<String>, host: Signal<Option<String>>) -> Element {
+fn Sync(
+    name: Option<String>,
+    on_site_required: EventHandler<()>,
+    on_change_site: EventHandler<()>,
+    on_signed_in: EventHandler<()>,
+) -> Element {
     let mut status = use_signal(Status::default);
     let mut signing_in = use_signal(|| false);
     let mut notice = use_signal(|| None::<String>);
@@ -227,6 +252,11 @@ fn Sync(name: Option<String>, host: Signal<Option<String>>) -> Element {
                     Ok(mut lines) => {
                         while let Some(line) = lines.recv().await {
                             status.write().read(&line);
+                            if status.peek().watch == Watch::SiteRequired {
+                                stop_watch();
+                                on_site_required.call(());
+                                return;
+                            }
                         }
                         status.write().stopped();
                     }
@@ -257,16 +287,18 @@ fn Sync(name: Option<String>, host: Signal<Option<String>>) -> Element {
             },
             on_change_site: move |()| {
                 stop_watch();
-                host.set(None);
+                on_change_site.call(());
             },
             on_sign_in: move |()| {
                 let host = status().sign_in_host.or(login_host.clone());
+                let watching_all_sites = login_host.is_none();
                 async move {
                     let Some(host) = host else { return };
                     signing_in.set(true);
                     notice.set(None);
                     match sign_in(host).await {
-                        Ok(()) => watch.restart(),
+                        Ok(()) if watching_all_sites => watch.restart(),
+                        Ok(()) => on_signed_in.call(()),
                         Err(error) => notice.set(Some(format!("{error:#}"))),
                     }
                     signing_in.set(false);
@@ -442,8 +474,7 @@ mod tests {
         let mut dom = VirtualDom::new_with_props(
             Shell,
             ShellProps {
-                site: None,
-                automatic: false,
+                site: Some("remembered.example.test".into()),
             },
         );
         dom.rebuild_in_place();
@@ -452,6 +483,8 @@ mod tests {
         assert!(pressed.starts_with("Chats"), "{html}");
         assert!(html.contains(r#"aria-label="Files" hidden"#), "{html}");
         assert!(!html.contains(r#"aria-label="Chats" hidden"#), "{html}");
+        assert!(html.contains("Starting…"), "{html}");
+        assert!(!html.contains("remembered.example.test"), "{html}");
     }
 
     #[test]

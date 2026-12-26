@@ -32,6 +32,7 @@ enum Event {
     Skills {
         missing: Vec<String>,
     },
+    SiteRequired,
     SignInRequired {
         host: Option<String>,
         message: String,
@@ -105,6 +106,7 @@ pub enum Watch {
     Starting,
     Syncing,
     UpToDate,
+    SiteRequired,
     SignInRequired(String),
     Failed(String),
 }
@@ -168,6 +170,7 @@ impl Status {
                 }
             }
             Event::Skills { missing } => self.missing_skills = missing,
+            Event::SiteRequired => self.watch = Watch::SiteRequired,
             Event::SignInRequired { host, message } => {
                 self.sign_in_host = host;
                 self.watch = Watch::SignInRequired(message);
@@ -180,7 +183,10 @@ impl Status {
     /// The watch command ended. Its last reason stays on screen.
     pub fn stopped(&mut self) {
         self.seen.clear();
-        if !matches!(self.watch, Watch::SignInRequired(_) | Watch::Failed(_)) {
+        if !matches!(
+            self.watch,
+            Watch::SiteRequired | Watch::SignInRequired(_) | Watch::Failed(_)
+        ) {
             self.watch = Watch::Failed("Navigator stopped syncing.".into());
         }
     }
@@ -191,6 +197,7 @@ impl Status {
             Watch::Starting => "Starting…".into(),
             Watch::Syncing => "Syncing…".into(),
             Watch::SignInRequired(_) => "Sign in to keep syncing".into(),
+            Watch::SiteRequired => "Choose a site to sync".into(),
             Watch::Failed(message) => message.clone(),
             Watch::UpToDate => {
                 let attention = self
@@ -208,18 +215,6 @@ impl Status {
             }
         }
     }
-}
-
-/// Whether a checkout under the workspace names its own site, so the watch can
-/// find every site without asking the person for one.
-#[must_use]
-pub fn has_checkouts(workspace: &std::path::Path) -> bool {
-    std::fs::read_dir(workspace).is_ok_and(|entries| {
-        entries.flatten().any(|entry| {
-            !entry.file_name().to_string_lossy().starts_with('.')
-                && entry.path().join("navigator.yaml").is_file()
-        })
-    })
 }
 
 /// The host in what a person typed or pasted, or `None` when it names none.
@@ -335,16 +330,11 @@ mod tests {
     }
 
     #[test]
-    fn only_a_visible_folder_with_a_manifest_is_a_checkout() {
-        let root = tempfile::tempdir().unwrap();
-        assert!(!has_checkouts(&root.path().join("absent")));
-        for folder in ["notes", ".firm"] {
-            std::fs::create_dir(root.path().join(folder)).unwrap();
-        }
-        std::fs::write(root.path().join(".firm/navigator.yaml"), "").unwrap();
-        assert!(!has_checkouts(root.path()));
-        std::fs::write(root.path().join("notes/navigator.yaml"), "").unwrap();
-        assert!(has_checkouts(root.path()));
+    fn a_watch_without_a_known_site_requests_setup() {
+        let mut status = after(&[r#"{"event":"site_required"}"#]);
+        status.stopped();
+        assert_eq!(status.watch, Watch::SiteRequired);
+        assert_eq!(status.headline(), "Choose a site to sync");
     }
 
     #[test]

@@ -1417,46 +1417,47 @@ Firm templates and skills, and the `navigator` command are all within reach.
 Every Project checkout lives at `~/Navigator/<code>`. No setting, flag, or cloud folder moves it, so a skill, script, or
 agent can name that path directly. Google Drive holds copies of documents, never a checkout.
 
-`navigator sync` keeps the signed-in person's participating open and pitch Projects there. It reads the `project.host`
-in every `~/Navigator/*/navigator.yaml` and syncs each site it finds, so it needs no host. Pass `--host <host>` to sync
-one site, or to add the first checkouts to an empty folder. When two sites list the same Project, the site its manifest
-names keeps the checkout. `navigator project create` and `navigator project scaffold --resume` sync new checkouts there;
-scaffold's `--dir` still selects its repository destination. Each clone includes the Project's committed Agent Skills
-under `.agents/skills/` . `sync --dry-run` reports checkout presence separately from whether a source repository is
+`navigator sync` keeps the signed-in person's participating open and pitch Projects there. It discovers sites from saved
+Navigator sessions and the `project.host` in each `~/Navigator/*/navigator.yaml`. Pass `--host <host>` to sync one site
+or start a workspace that has no saved sessions. When two sites list the same Project, the site its manifest names keeps
+the checkout. `navigator project create` and `navigator project scaffold --resume` sync new checkouts there; scaffold's
+`--dir` still selects its repository destination. Each clone includes the Project's committed Agent Skills under
+`.agents/skills/` . `sync --dry-run` reports checkout presence separately from whether a source repository is
 configured, and the workspace drift below. It does not contact a forge, create the root, or change files. It reports
 retained closed checkouts that match the selected host. A failed checkout leaves the opened Project available for a sync
 retry.
 
-Before changing files, sync checks the stored Navigator session for `--host` and each distinct `project.host` in the
-immediate Project checkouts. In a terminal, sync and fleet release review open browser sign-ins one at a time for
-missing or expired sessions and sessions expiring within five minutes. Work starts after the new sessions are verified.
-Dry runs and commands without a terminal list every required login command in one pass. If a sign-in fails or is
-canceled, the command reports any sessions that still need attention before it starts workspace work.
+Before changing files, sync checks the Navigator sessions for the sites it discovers and for any explicit `--host`. In a
+terminal, sync and fleet release review open browser sign-ins one at a time for missing or expired sessions and sessions
+expiring within five minutes. Work starts after the new sessions are verified. Dry runs and commands without a terminal
+list every required login command in one pass. If a sign-in fails or is canceled, the command reports any sessions that
+still need attention before it starts workspace work.
 
 Sync clones missing checkouts with `jj git clone --colocate` and colocates clean existing Git directories with jj. It
 checks the Project and host in the manifest and fetches bookmarks from the recorded origin. Existing push settings stay
 in place. The contributor authenticates to the origin with their own forge account. Local edits and conflicts prevent
-working-copy advancement. Unsafe paths skip the checkout. Closed checkouts stay on disk. Document hydration uses
-`project sync` or `project watch` with the caller's document permissions.
+working-copy advancement. Unsafe paths skip the checkout. Closed checkouts stay on disk. `navigator sync` and
+`project watch` download verified copies of Project documents under `documents/` using the caller's document
+permissions. A local edit stays in place when the copies differ.
 
 Run `navigator project watch --checkouts-only` as a login or scheduled process to keep repositories current without
 downloading document revisions. It polls every 30 seconds and advances an empty working copy when its parent is an
 earlier commit of source main, however far behind it is. Checkouts with local work still fetch verified remotes. Add
 `--json` to write one event per line for another program. The watch emits `started` with the watched folders, `checking`
 when a pass begins, `pulled` for each checkout or document written, `project` for each Project outcome, and `pass` when
-the pass finishes. It reports errors through `sign_in_required` and `failed`, naming the site. A site that is signed out
-or offline does not stop the others. Without `--host`, the watch covers every site the manifests name and refreshes the
-workspace's skills and Firm rules when it starts, every 15 minutes, and on each requested pass, reporting them as
-`skills`. Use `--sync-on-stdin` with `--json` to request an immediate pass by writing `sync` followed by a newline.
-`navigator project status <code>` reports lag against fetched main. Use `navigator sync --verbose` to see individual
-workspace skill and link changes.
+the pass finishes. It emits `site_required` when it cannot discover a site, `sign_in_required` for a site that needs a
+session, and `failed` for other errors. A site that is signed out or offline does not stop the others. Without `--host`,
+the watch covers sites from manifests and saved sessions. It refreshes skills and Firm rules when it starts, every 15
+minutes, and on each requested pass, reporting them as `skills`. Use `--sync-on-stdin` with `--json` to request an
+immediate pass by writing `sync` followed by a newline. `navigator project status <code>` reports lag against fetched
+main. Use `navigator sync --verbose` to see individual workspace skill and link changes.
 
 `brew install neon-law/navigator/navigator` installs [Navigator Desktop](glossary/navigator-desktop.md), the Mac app,
 beside the CLI. Open it with `navigator desktop` or its Navigator icon in the Dock while it is running. The app runs
-Project watch in the background, covering every site the checkouts in `~/Navigator` name, and needs `jj` and `git` for
-sync. It asks for a site only when the folder has no checkouts. In **Sync**, select **Sync now** to request a pass. The
-view shows the last successful sync and recent checkout and document pulls for the current session.
-`scripts/bundle-mac-app.sh` builds `Navigator.app` with the CLI and app icon inside it.
+Project watch in the background and needs `jj` and `git` for sync. It asks for a site when neither the checkouts in
+`~/Navigator` nor a saved session names one. In **Sync**, select **Sync now** to request a pass. The view shows the last
+successful sync and recent checkout and document pulls for the current session. `scripts/bundle-mac-app.sh` builds
+`Navigator.app` with the CLI and app icon inside it.
 
 The **Files** view opens `~/Navigator`. Each checkout shows `README.md` and folders under `documents/` and `drafts/`
 that contain visible files. The view skips symbolic links and saved mail. It offers read-only previews for PDFs, MP4,
