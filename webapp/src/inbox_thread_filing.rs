@@ -13,12 +13,14 @@ use crate::inbox::{ProjectOption, INBOX_PATH};
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadFilingView {
     pub conversation: String,
-    /// Projects the viewer participates in, the suggested one first.
+    /// Open Projects the viewer can see, the suggested one first.
     pub projects: Vec<ProjectOption>,
     /// Why the first Project is suggested; absent without a suggestion.
     pub suggestion: Option<String>,
     pub filed: Vec<FiledProjectView>,
     pub review: Option<FilingReviewView>,
+    /// The chosen Project does not accept this thread from this viewer.
+    pub refused: bool,
 }
 
 /// A Project that already holds part or all of the thread.
@@ -139,6 +141,7 @@ pub(crate) async fn load(
         projects,
         suggestion,
         filed,
+        refused: query.file_to.is_some() && review.is_none(),
         review,
     }))
 }
@@ -258,6 +261,9 @@ pub(crate) fn filed_summary(filing: Option<&ThreadFilingView>) -> Element {
                 ": {project.on_file} of {project.total} items on file."
             }
         }
+        if filing.is_some_and(|filing| filing.refused) {
+            p { class: "callout warn", role: "alert", "This thread cannot be filed to that matter." }
+        }
     }
 }
 
@@ -364,6 +370,7 @@ mod tests {
                 attachments_off: false,
                 queued: false,
             }),
+            refused: false,
         }
     }
 
@@ -407,7 +414,15 @@ mod tests {
 
     #[test]
     fn the_thread_links_to_the_matter_that_holds_it() {
-        let html = dioxus_ssr::render_element(filed_summary(Some(&filing())));
+        let mut view = filing();
+        let html = dioxus_ssr::render_element(filed_summary(Some(&view)));
+        assert!(!html.contains("cannot be filed"), "{html}");
+        view.refused = true;
+        let refused = dioxus_ssr::render_element(filed_summary(Some(&view)));
+        assert!(
+            refused.contains("cannot be filed to that matter"),
+            "{refused}"
+        );
         assert!(
             html.contains(r#"href="/app/projects/alpha/communications""#),
             "{html}"

@@ -313,10 +313,7 @@ async fn a_lawyer_reviews_and_files_a_whole_thread_once() {
         .await
         .unwrap()
         .unwrap();
-    let project = store::projects::find_by_code(&db, "sample-litigation")
-        .await
-        .unwrap()
-        .unwrap();
+    let (project_id, _) = super::seed_inbox_filing_review(&db).await;
     let run = uuid::Uuid::now_v7();
     let mut conversation = None;
     for (index, body) in ["Synthetic thread opening.", "Synthetic thread reply."]
@@ -364,7 +361,7 @@ async fn a_lawyer_reviews_and_files_a_whole_thread_once() {
     browser
         .execute(
             "const s = document.querySelector('#inbox-file-project'); s.value = arguments[0]; s.form.submit();",
-            vec![project.id.to_string().into()],
+            vec![project_id.to_string().into()],
         )
         .await
         .unwrap();

@@ -1690,10 +1690,18 @@ async fn firm_thread_page(conversation_id: uuid::Uuid) -> Result<InboxThreadPage
         &mut messages,
     )
     .await?;
-    let projects = firm_thread_project_options(&project_choices, detail.conversation.firm_id);
-    let filing =
-        crate::inbox_thread_filing::load(&application_store, actor, &detail, projects.clone())
-            .await?;
+    let mut open_projects =
+        store::access::visible_projects(&application_store, Some(actor), role_row.role)
+            .await
+            .map_err(ServerFnError::new)?;
+    open_projects.retain(|project| project.status == "open");
+    let filing = crate::inbox_thread_filing::load(
+        &application_store,
+        actor,
+        &detail,
+        firm_thread_project_options(&open_projects, detail.conversation.firm_id),
+    )
+    .await?;
     Ok(InboxThreadPage {
         filing,
         gmail_draft: gmail_draft_view(&detail, role_row.role, gmail_archive.is_some()),
@@ -1737,7 +1745,7 @@ async fn firm_thread_page(conversation_id: uuid::Uuid) -> Result<InboxThreadPage
             Vec::new()
         },
         messages,
-        projects,
+        projects: firm_thread_project_options(&project_choices, detail.conversation.firm_id),
         assign_action: Some(format!("/app/inbox/{conversation_id}/assign")),
         can_attribute: matches!(role, ViewerRole::Lawyer | ViewerRole::Clerk),
         note_action: None,
@@ -2323,6 +2331,7 @@ fn chat_thread(page: &InboxThreadPage) -> Element {
             div { class: "callout warn", role: "alert", "{error}" }
         }
         { action_bar(page) }
+        { crate::inbox_thread_filing::review_card(page.filing.as_ref(), &page.csrf_token) }
         details { class: "inbox-chat__details",
             summary { "Details, filing, and assignment" }
             div { class: "stack",
