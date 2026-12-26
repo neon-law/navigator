@@ -59,6 +59,10 @@ harness = false
 [[test]]
 name = "cloud_agent_environment"
 harness = false
+
+[[test]]
+name = "deadline_reminders"
+harness = false
 [[test]]
 name = "legal_workflow_shapes"
 harness = false

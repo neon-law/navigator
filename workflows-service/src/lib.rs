@@ -18,7 +18,7 @@ pub mod dbos_project_slack;
 pub mod dbos_reconcile;
 pub mod dbos_sandbox_reset;
 pub mod dbos_social_publisher;
-mod deadline_slack;
+pub mod deadline_slack;
 pub(crate) mod deadline_slack_action;
 pub mod document_index;
 pub mod email_config;
