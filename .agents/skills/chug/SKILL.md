@@ -18,6 +18,22 @@ it. Send progress as an interim message and make the next tool call in the same 
 harness's blocking wait; when it has none, implement the issues one at a time in this session. End the turn only under
 step 9's conditions.
 
+## Development standard
+
+Every commit a chug batch ships follows one simple Rust-first loop:
+
+- **Rust Cucumber is the only way to describe observable test behavior.** Express behavior in plain-English
+  `Given`/`When`/`Then` scenarios under `features/tests/features/`, using the tight vocabulary of
+  [`docs/glossary/`](../../../docs/glossary/README.md) (`navigator glossary list` and
+  `navigator glossary show "<Term>"`; add a glossary entry rather than inventing a synonym). Replace behavior-narrating
+  comments with executable Cucumber scenarios, prefer end-to-end tests across real boundaries, use synthetic or
+  firm-owned data only, and verify `N steps (N passed)` with zero failed or skipped steps.
+- **Durable execution through DBOS.** For multi-step or side-effecting flows, follow the steps through a DBOS workflow
+  ([`docs/dbos-durability.md`](../../../docs/dbos-durability.md), [`durable-execution`](../durable-execution/SKILL.md))
+  with deterministic Effect Keys so execution stays durable and steady.
+- **Simple, Rust-only codebase.** Simplify the Rust code and write new logic in Rust only so builds and CI rely on Rust
+  caching alone (`sccache` and Cargo in `.github/workflows/rust-compiler-cache.yml`).
+
 1. **Inventory.** Fetch `origin/main`. Resume an open batch PR from an earlier chug run at step 5. Record every open PR,
    drafts and other bases included, with its changed paths and linked issues, and every active worktree with its branch.
 2. **Triage.** Follow [triage-projects](../triage-projects/SKILL.md) for `LAW` and Engineering, in its order. Linear
@@ -27,10 +43,11 @@ step 9's conditions.
 3. **Select.** Take five ready issues. Every path an issue's acceptance criteria need must miss every open PR and active
    worktree.
 4. **Implement.** Give each issue a subagent in its own worktree from `origin/main`, three at a time; this skill
-   authorizes the delegation. Each follows [implement-issue](../implement-issue/SKILL.md) up to its PR, which this skill
-   opens for the batch, and returns its verdict or one signed commit with test evidence, ending `Closes <ID>` when it
-   meets every acceptance criterion and `Refs <ID>` otherwise. Replace a shipped or blocked issue with the next ready
-   one until five commits pass or the queue runs dry.
+   authorizes the delegation. Each follows [implement-issue](../implement-issue/SKILL.md) and the Development standard
+   above up to its PR, which this skill opens for the batch, and returns its verdict or one signed commit with
+   end-to-end Rust Cucumber and test evidence, ending `Closes <ID>` when it meets every acceptance criterion and
+   `Refs <ID>` otherwise. Replace a shipped or blocked issue with the next ready one until five commits pass or the
+   queue runs dry.
 5. **Publish.** Start with the first commit a worker returns, while the others run. On a lawyer machine, run the
    [confidentiality check](../../../docs/public-contributor-safety.md#check-before-sharing) before every commit, push,
    and PR edit.
