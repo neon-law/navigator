@@ -192,6 +192,7 @@ fn staging_checkout(
 
 struct Coordinates {
     host: String,
+    manifest_host: String,
     brand: Option<views::brand::BrandKey>,
     staging: bool,
 }
@@ -212,6 +213,7 @@ impl Coordinates {
             .host
             .as_deref()
             .with_context(|| format!("{code}: project.host is missing"))?;
+        let manifest_host = credentials::origin(host);
         let host = credentials::base_url(host);
         let url = url::Url::parse(&host)?;
         ensure!(
@@ -235,6 +237,7 @@ impl Coordinates {
             .transpose()?;
         Ok(Self {
             host,
+            manifest_host,
             brand,
             staging,
         })
@@ -288,15 +291,52 @@ pub(crate) fn forgejo_host(remote: &str) -> Option<String> {
 
 const FORGEJO_PUSH_RESERVE: i64 = 5 * 60;
 
+/// Estimate the serial rollout at five minutes per checkout, including staging.
+/// The separate per-Project recheck retains its existing time budget.
+fn estimated_run_seconds(project_count: usize) -> i64 {
+    const SECONDS_PER_PROJECT: i64 = 5 * 60;
+    i64::try_from(project_count)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(SECONDS_PER_PROJECT)
+}
+
 /// Read each forge host's standing credential and prove it before any work.
-async fn forgejo_credentials(
-    fleet: &Fleet,
-    token_at: impl Fn(&str) -> Option<String>,
-) -> BTreeMap<&str, Value> {
+async fn forgejo_credentials<'a>(
+    fleet: &'a Fleet,
+    now: i64,
+    estimated_run_seconds: i64,
+    credential_at: &(dyn Fn(&str) -> Option<(String, i64)> + Sync),
+) -> BTreeMap<&'a str, Value> {
     let mut rows = BTreeMap::new();
     for (host, codes) in &fleet.forgejo_sessions {
         let orgs = fleet.forgejo_orgs.get(host).cloned().unwrap_or_default();
-        let row = super::forgejo_credentials::check(host, &orgs, codes.len(), token_at(host)).await;
+        let credential = credential_at(host);
+        let expires = credential
+            .as_ref()
+            .and_then(|(_, expires)| chrono::DateTime::from_timestamp(*expires, 0));
+        let mut row = if credential.as_ref().is_some_and(|(_, expires)| {
+            expires.saturating_sub(now) <= estimated_run_seconds.max(FORGEJO_PUSH_RESERVE)
+        }) {
+            json!({
+                "projects": codes.len(),
+                "token": super::forgejo_credentials::TOKEN_NAME,
+                "status": "expires_during_run",
+                "fix": format!(
+                    "{host} credential expires within the fleet run budget; store the standing {} token",
+                    super::forgejo_credentials::TOKEN_NAME
+                )
+            })
+        } else {
+            super::forgejo_credentials::check(
+                host,
+                &orgs,
+                codes.len(),
+                credential.map(|(token, _)| token),
+            )
+            .await
+        };
+        row["expires_at"] = json!(expires);
+        row["estimated_run_seconds"] = json!(estimated_run_seconds);
         rows.insert(host.as_str(), row);
     }
     rows
@@ -327,8 +367,16 @@ pub(super) fn recheck_sessions(dir: &Path, primary: &str) -> Result<()> {
 }
 
 fn login_needed(entry: Option<&credentials::HostCredential>, now: i64) -> bool {
-    let budget = super::push::CHECK_TIMEOUT * 2;
-    let budget = i64::try_from(budget.as_secs()).unwrap_or(i64::MAX);
+    login_needed_for(entry, now, 0)
+}
+
+fn login_needed_for(
+    entry: Option<&credentials::HostCredential>,
+    now: i64,
+    estimated_run_seconds: i64,
+) -> bool {
+    let project_budget = (super::push::CHECK_TIMEOUT * 2).as_secs();
+    let budget = estimated_run_seconds.max(i64::try_from(project_budget).unwrap_or(i64::MAX));
     entry.is_none_or(|entry| {
         entry.token.trim().is_empty() || entry.expires_at.saturating_sub(now) <= budget
     })
@@ -338,18 +386,29 @@ fn sessions<'a>(
     hosts: &'a BTreeMap<String, BTreeSet<String>>,
     credentials: &credentials::Credentials,
     now: i64,
+    estimated_run_seconds: i64,
 ) -> BTreeMap<&'a str, Value> {
     hosts
         .iter()
         .map(|(host, codes)| {
-            // One staging review or one Project's required checks and deployment
-            // can wait this long. Later repositories recheck before starting.
-            let entry = credentials.get(host);
+            let entry = credentials
+                .get(host)
+                .filter(|entry| !entry.token.trim().is_empty());
             let expiry =
                 entry.and_then(|entry| chrono::DateTime::from_timestamp(entry.expires_at, 0));
-            let mut row = json!({"expires_at":expiry,"projects":codes.len()});
-            if login_needed(entry, now) {
+            let mut row = json!({
+                "expires_at":expiry,"projects":codes.len(),
+                "identity":entry.and_then(|session| session.person_email.as_deref()),
+                "estimated_run_seconds":estimated_run_seconds
+            });
+            if login_needed_for(entry, now, estimated_run_seconds) {
                 row["login"] = json!(format!("navigator site login --host {host}"));
+                row["reason"] = json!(match expiry {
+                    None => "session unavailable",
+                    Some(_) if entry.is_some_and(|session| session.expires_at <= now) =>
+                        "session expired",
+                    Some(_) => "session does not cover the fleet run and per-Project check budget",
+                });
             }
             (host.as_str(), row)
         })
@@ -535,24 +594,24 @@ async fn rollout(
         );
     }
     if !dry_run && std::io::stdin().is_terminal() {
+        let estimate = estimated_run_seconds(fleet.projects.len() + 1);
         crate::projects::workspace_sessions::renew(
             fleet.site_sessions.keys().map(String::as_str).collect(),
-            &login_needed,
+            &|session, now| login_needed_for(session, now, estimate),
         )
         .await?;
     }
     let skipped = fleet.skip_closed().await;
     let credentials = credentials::load(&credentials::default_credentials_path())?;
     let now = chrono::Utc::now().timestamp();
-    let sessions = sessions(&fleet.site_sessions, &credentials, now);
+    let estimate = estimated_run_seconds(fleet.projects.len() + 1);
+    let sessions = sessions(&fleet.site_sessions, &credentials, now, estimate);
     let sites_ready = sessions.values().all(|row| row.get("login").is_none());
-    let forgejo = forgejo_credentials(&fleet, |host| {
+    let forgejo = forgejo_credentials(&fleet, now, estimate, &|host| {
         if dry_run || !sites_ready {
-            crate::forgejo_release::cached_git_credential(host)
-                .ok()
-                .map(|(token, _)| token)
+            crate::forgejo_release::cached_git_credential(host).ok()
         } else {
-            crate::forgejo_release::git_credential_token(host, &[]).ok()
+            crate::forgejo_release::git_credential(host, &[]).ok()
         }
     })
     .await;
@@ -1131,6 +1190,7 @@ async fn project_readiness(
         .context("missing Project code")?;
     let coordinates = Coordinates::read(dir, code)?;
     row["host"] = json!(coordinates.host);
+    row["manifest_host"] = json!(coordinates.manifest_host);
     if let Some(login) = sessions
         .get(coordinates.host.as_str())
         .and_then(|session| session["login"].as_str())
@@ -1683,7 +1743,12 @@ pub(super) mod tests {
                 },
             );
         }
-        let rows = sessions(&fleet.site_sessions, &credentials, now);
+        let rows = sessions(
+            &fleet.site_sessions,
+            &credentials,
+            now,
+            estimated_run_seconds(3),
+        );
         assert_eq!(rows.len(), 2);
         assert!(rows.values().all(|row| row.get("login").is_none()));
         assert_eq!(
@@ -1734,11 +1799,13 @@ pub(super) mod tests {
         let hosts = BTreeMap::from([
             ("https://expired.example.test".into(), BTreeSet::new()),
             ("https://fresh.example.test".into(), BTreeSet::new()),
+            ("https://short.example.test".into(), BTreeSet::new()),
         ]);
         let mut credentials = credentials::Credentials::default();
         for (host, expires_at) in [
             ("https://expired.example.test", 9_999),
-            ("https://fresh.example.test", 18_000),
+            ("https://fresh.example.test", 20_000),
+            ("https://short.example.test", 18_000),
         ] {
             credentials.set(
                 host,
@@ -1750,12 +1817,20 @@ pub(super) mod tests {
                 },
             );
         }
-        let rows = sessions(&hosts, &credentials, 10_000);
+        let rows = sessions(&hosts, &credentials, 10_000, estimated_run_seconds(27));
         assert_eq!(
             rows["https://expired.example.test"]["login"],
             "navigator site login --host https://expired.example.test"
         );
         assert!(rows["https://fresh.example.test"].get("login").is_none());
+        assert_eq!(
+            rows["https://short.example.test"]["login"],
+            "navigator site login --host https://short.example.test"
+        );
+        assert_eq!(
+            rows["https://short.example.test"]["estimated_run_seconds"],
+            8_100
+        );
         assert!(rows.values().all(|row| row["expires_at"].is_string()));
     }
 
@@ -1873,6 +1948,7 @@ pub(super) mod tests {
             &fleet.site_sessions,
             &credentials::load(&credentials::default_credentials_path())?,
             chrono::Utc::now().timestamp(),
+            estimated_run_seconds(2),
         );
         assert_eq!(
             site_rows.keys().copied().collect::<Vec<_>>(),
@@ -2806,7 +2882,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn a_forge_without_a_stored_token_names_its_fix_for_its_projects() {
+    async fn forge_preflight_names_missing_and_short_credentials_for_its_projects() {
         let temp = tempfile::tempdir().unwrap();
         let mut fleet = bare_fleet(temp.path());
         let forge = "https://forge.example.test".to_owned();
@@ -2815,7 +2891,7 @@ pub(super) mod tests {
             BTreeSet::from(["alpha".to_owned(), "beta".to_owned()]),
         )]);
         fleet.forgejo_orgs = BTreeMap::from([(forge.clone(), BTreeSet::from(["firm".into()]))]);
-        let rows = forgejo_credentials(&fleet, |_| None).await;
+        let rows = forgejo_credentials(&fleet, 10_000, 600, &|_| None).await;
         let row = &rows[forge.as_str()];
         assert_eq!(row["projects"], 2);
         assert!(row["fix"].is_string(), "{row}");
@@ -2823,6 +2899,21 @@ pub(super) mod tests {
             forgejo_session_holds("alpha", &fleet.forgejo_sessions, &rows),
             [row["fix"].as_str().unwrap()]
         );
+        let short =
+            forgejo_credentials(&fleet, 10_000, 600, &|_| Some(("synthetic".into(), 10_500))).await;
+        let row = &short[forge.as_str()];
+        assert_eq!(row["status"], "expires_during_run");
+        assert_eq!(row["estimated_run_seconds"], 600);
+        assert!(row["expires_at"].is_string());
+        let fix = row["fix"].as_str().unwrap();
+        assert!(fix.contains("credential expires within the fleet run budget"));
+        assert!(fix.contains(super::super::forgejo_credentials::TOKEN_NAME));
+        for code in ["alpha", "beta"] {
+            assert_eq!(
+                forgejo_session_holds(code, &fleet.forgejo_sessions, &short),
+                [fix]
+            );
+        }
     }
 
     #[test]
