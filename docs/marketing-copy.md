@@ -104,11 +104,15 @@ Signals (`signals/`):
 
 | File | Page |
 | --- | --- |
-| `neon/locales/en/signals/home.yaml` | `/` planned services, price and beta signup |
+| `neon/locales/en/signals/home.yaml` | `/` services, price and beta signup |
 
-Signals is the consumer Brand for credit and privacy monitoring. The page states one planned monthly price for three
-services: alerts, plain explanations, and trusted contacts. It offers no lawyer review, dispute letters, or credit
-repair. The beta form collects an email address only; it takes no payment and starts no monitoring.
+Signals is the consumer Brand for credit and privacy monitoring. The page states one monthly price for credit, privacy,
+and death monitoring, plain explanations, and trusted contacts. A Legal help section offers misdemeanor and infraction
+defense, and name changes at cost, under a separate written agreement. The subscription includes no lawyer review,
+dispute letters, or credit repair. The beta form collects an email address only; it takes no payment and starts no
+monitoring. The painting beside the offer carries the mark and no caption. The server paints it for the hour and the
+National Weather Service report in San Francisco. Two links under it step the weather and the time of day, and it holds
+still for reduced motion.
 
 Daybridge's homepage offers a contact form dialog and consultation booking for agreed or contested divorce. The contact
 page offers booking, phone, and email. The homepage links to Vesta Estate Planning for a review after divorce under a

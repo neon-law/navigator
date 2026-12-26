@@ -498,8 +498,6 @@ list_section!(
 );
 #[component]
 pub(crate) fn InvoiceSection(rows: Vec<crate::portal_project_detail::InvoiceView>) -> Element {
-    use crate::portal_project_detail::InvoicePdfView;
-
     rsx! {
         section { class: "matter-section", "data-section": "invoice", aria_labelledby: "invoice-heading",
             crate::components::Card {
@@ -507,33 +505,46 @@ pub(crate) fn InvoiceSection(rows: Vec<crate::portal_project_detail::InvoiceView
                 if rows.is_empty() {
                     p { class: "matter-section__empty", "No invoices yet." }
                 } else {
-                    ul { class: "matter-section__rows",
-                        for row in &rows {
-                            li { class: "matter-section__row",
-                                if let InvoicePdfView::Ready { number, .. } = &row.pdf {
-                                    span { "Invoice {number} · " }
-                                }
-                                strong { "{row.amount}" }
-                                if !row.issued_on.is_empty() {
-                                    span { " · Issued {row.issued_on}" }
-                                } else if !row.reference.is_empty() {
-                                    span { " · {row.reference}" }
-                                }
-                                " "
-                                span { class: "status-chip", "{row.status}" }
-                                match &row.pdf {
-                                    InvoicePdfView::Ready { number, href } => rsx! {
-                                        " · "
-                                        a { class: "nav-link", href: "{href}", aria_label: "Download invoice PDF for {number}",
-                                            "Download invoice PDF"
-                                        }
-                                    },
-                                    InvoicePdfView::Unavailable => rsx! { span { class: "nav-muted", " · Invoice PDF unavailable" } },
-                                    InvoicePdfView::Hidden => rsx! {},
-                                }
-                            }
+                    for row in rows { InvoiceCard { row } }
+                }
+            }
+        }
+    }
+}
+
+/// One invoice as the client reads it: the amount and its number, then the status and the PDF.
+#[component]
+pub(crate) fn InvoiceCard(row: crate::portal_project_detail::InvoiceView) -> Element {
+    use crate::portal_project_detail::InvoicePdfView;
+
+    let tone = match row.status.as_str() {
+        "Paid" => " status-chip--paid",
+        "Due" => " status-chip--due",
+        _ => "",
+    };
+    rsx! {
+        div { class: "portal-card portal-card--split portal-card--invoice",
+            div {
+                div { class: "portal-card__title", "{row.amount}" }
+                if let InvoicePdfView::Ready { number, .. } = &row.pdf {
+                    div { class: "portal-card__meta", "Invoice {number}" }
+                }
+                if !row.issued_on.is_empty() {
+                    div { class: "portal-card__meta", "Issued {row.issued_on}" }
+                } else if !row.reference.is_empty() {
+                    div { class: "portal-card__meta", "{row.reference}" }
+                }
+            }
+            div { class: "portal-card__aside",
+                span { class: "status-chip{tone}", "{row.status}" }
+                match &row.pdf {
+                    InvoicePdfView::Ready { number, href } => rsx! {
+                        a { class: "nav-link", href: "{href}", aria_label: "Download invoice PDF for {number}",
+                            "Download invoice PDF"
                         }
-                    }
+                    },
+                    InvoicePdfView::Unavailable => rsx! { span { class: "nav-muted", "Invoice PDF unavailable" } },
+                    InvoicePdfView::Hidden => rsx! {},
                 }
             }
         }

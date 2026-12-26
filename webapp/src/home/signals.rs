@@ -1,7 +1,8 @@
-//! The Signals home page: one offer, one email signup, and a drawn coastline.
+//! The Signals home page: one offer, one email signup, and the Golden Gate painted for the hour.
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use super::golden_gate::{paint, Coat, Scene};
 use crate::lead_capture::{LeadCaptureContext, LeadCaptureCopy, LeadCaptureForm};
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -10,9 +11,14 @@ pub struct SignalsCopy {
     tagline: String,
     lead: String,
     plan_heading: String,
-    /// `[title, body]` for each planned service.
+    /// `[title, body]` for each service.
     plan: Vec<[String; 2]>,
     price: String,
+    help_heading: String,
+    /// `[title, body]` for each legal service, sold apart from the monthly price.
+    help: Vec<[String; 2]>,
+    help_terms: String,
+    help_action: String,
     limits_heading: String,
     limits: String,
     contact_label: String,
@@ -22,6 +28,13 @@ pub struct SignalsCopy {
     pub beta_receipt: String,
     family_body: String,
     family_action: String,
+    /// The painting's name for a screen reader.
+    painting_alt: String,
+    /// The words on the way back to San Francisco's own sky.
+    sky_reset: String,
+    /// What the painting shows; the server sets it for each request.
+    #[serde(default)]
+    pub scene: Scene,
 }
 
 #[component]
@@ -32,22 +45,31 @@ pub fn SignalsHome(
     rsx! {
         div { id: "signals-home", class: "signals",
             section { class: "sg-hero",
-                p { class: "sg-firm", "{copy.tagline}" }
-                h1 { "{copy.heading}" }
-                p { class: "sg-lead", "{copy.lead}" }
-                if beta_form.is_some() {
-                    a { class: "sg-primary", href: "#beta", "{copy.contact_label}" }
+                div { class: "sg-words",
+                    p { class: "sg-firm", "{copy.tagline}" }
+                    h1 { "{copy.heading}" }
+                    p { class: "sg-lead", "{copy.lead}" }
+                    if beta_form.is_some() {
+                        a { class: "sg-primary", href: "#beta", "{copy.contact_label}" }
+                    }
                 }
-            }
-            svg {
-                class: "sg-coast",
-                view_box: "0 0 1440 240",
-                preserve_aspect_ratio: "none",
-                "aria-hidden": "true",
-                path { class: "sg-bluff", d: "M1440 20 L1250 34 L1205 78 L1120 88 L1085 132 L990 142 L940 180 L1440 180 Z" }
-                path { class: "sg-wave sg-wave--far", d: "M-80 142 C80 112 200 172 360 142 S640 112 800 142 S1080 172 1240 142 S1420 122 1520 142 V240 H-80 Z" }
-                path { class: "sg-wave sg-wave--mid", d: "M-80 172 C60 200 220 144 380 172 S660 200 820 172 S1100 144 1260 172 S1440 192 1520 172 V240 H-80 Z" }
-                path { class: "sg-wave sg-wave--near", d: "M-80 206 C100 184 240 228 400 206 S680 184 840 206 S1120 228 1280 206 S1440 194 1520 206 V240 H-80 Z" }
+                figure { id: "view", class: "sg-figure",
+                    Painting { scene: copy.scene, alt: copy.painting_alt.clone() }
+                    figcaption { class: "sg-sky",
+                        img { src: "/public/brand/signals/logo.svg", alt: "", width: "28", height: "28" }
+                        a { href: copy.scene.next_weather(), rel: "nofollow",
+                            aria_label: "Weather: {copy.scene.weather.word()}. Change it",
+                            "{copy.scene.weather.word()}"
+                        }
+                        a { href: copy.scene.next_sky(), rel: "nofollow",
+                            aria_label: "Time of day: {copy.scene.sky.word()}. Change it",
+                            "{copy.scene.sky.word()}"
+                        }
+                        if copy.scene.chosen {
+                            a { href: "/#view", "{copy.sky_reset}" }
+                        }
+                    }
+                }
             }
             div { class: "sg-shore",
                 section { "aria-labelledby": "plan-heading",
@@ -60,6 +82,18 @@ pub fn SignalsHome(
                     p { class: "sg-price", "{copy.price}" }
                     h3 { "{copy.limits_heading}" }
                     p { "{copy.limits}" }
+                }
+                section { "aria-labelledby": "help-heading",
+                    h2 { id: "help-heading", "{copy.help_heading}" }
+                    div { class: "sg-plan",
+                        for [title, body] in &copy.help {
+                            article { h3 { "{title}" } p { "{body}" } }
+                        }
+                    }
+                    p {
+                        "{copy.help_terms} "
+                        a { href: "https://www.guiebshook.com/contact", "{copy.help_action}" }
+                    }
                 }
                 if let Some((lead, context)) = beta_form {
                     section { id: "beta", "aria-labelledby": "beta-heading",
@@ -82,6 +116,40 @@ pub fn SignalsHome(
     }
 }
 
+#[component]
+fn Painting(scene: Scene, alt: String) -> Element {
+    let picture = paint(scene.sky, scene.weather);
+    rsx! {
+        svg {
+            class: "sg-painting",
+            view_box: "0 0 800 1000",
+            preserve_aspect_ratio: "xMidYMid slice",
+            role: "img",
+            "aria-label": "{alt}",
+            fill: "none",
+            stroke_linecap: "round",
+            rect { width: "800", height: "1000", fill: picture.ground }
+            {coats(&picture.coats)}
+            g { class: "sg-glints", {coats(&picture.glints)} }
+            g { class: "sg-fog", {coats(&picture.fog)} }
+            {coats(&picture.near)}
+            g { class: "sg-air", {coats(&picture.air)} }
+        }
+    }
+}
+
+fn coats(coats: &'static [Coat]) -> Element {
+    rsx! {
+        for coat in coats {
+            g { stroke_width: coat.brush(),
+                for (colour, path) in coat.strokes() {
+                    path { stroke: colour, d: path }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,7 +163,11 @@ mod tests {
     fn beta_signup_asks_for_email_and_submits_through_the_protected_lead_form() {
         let copy = catalog();
         let (price, limits) = (copy.price.clone(), copy.limits.clone());
-        let plan = copy.plan.clone();
+        let (plan, help, terms) = (
+            copy.plan.clone(),
+            copy.help.clone(),
+            copy.help_terms.clone(),
+        );
         let context = LeadCaptureContext {
             csrf_token: "synthetic-csrf".into(),
             source_path: "/".into(),
@@ -105,8 +177,8 @@ mod tests {
             SignalsHome { copy, beta_form: Some((LeadCaptureCopy::default(), context)) }
         });
         assert!(html.contains(&price) && html.contains(&limits));
-        assert_eq!(plan.len(), 3);
-        for [title, body] in plan {
+        assert!(!plan.is_empty() && !help.is_empty() && html.contains(&terms));
+        for [title, body] in plan.into_iter().chain(help) {
             assert!(html.contains(&title) && html.contains(&body), "{title}");
         }
         assert!(html.contains(r##"href="#beta""##));
@@ -122,6 +194,28 @@ mod tests {
     fn a_page_without_a_signup_form_still_offers_the_firm_contact() {
         let html = dioxus_ssr::render_element(rsx! { SignalsHome { copy: catalog() } });
         assert!(html.contains("href=\"https://www.guiebshook.com/contact\""));
+        assert!(html.contains(r#"role="img""#) && html.contains("Golden Gate"));
         assert!(!html.contains("<form") && !html.contains(r##"href="#beta""##));
+    }
+
+    #[test]
+    fn the_sky_controls_step_the_view_and_offer_the_way_back_once_used() {
+        let render = |scene| {
+            let copy = SignalsCopy { scene, ..catalog() };
+            dioxus_ssr::render_element(rsx! { SignalsHome { copy } })
+        };
+        let here = render(Scene::default());
+        assert!(
+            here.contains(r#"aria-label="Weather: clear. Change it""#),
+            "{here}"
+        );
+        assert!(
+            here.contains(r#"aria-label="Time of day: day. Change it""#),
+            "{here}"
+        );
+        assert!(!here.contains(r#"href="/#view""#));
+        let chosen = render(Scene::default().asked("weather=rain"));
+        assert!(chosen.contains(r#"href="/#view""#));
+        assert!(chosen.contains(r#"aria-label="Weather: rain. Change it""#));
     }
 }

@@ -12,7 +12,10 @@ use crate::public_chrome::{PublicChrome, PublicFooter, PublicHeader};
 
 pub use crate::components::PracticeMark;
 mod company;
+pub mod golden_gate;
 pub mod signals;
+#[cfg(feature = "server")]
+mod sky_now;
 pub use company::CompanyContent;
 mod compliance;
 pub use compliance::{
@@ -336,6 +339,15 @@ async fn home_page_data() -> Result<HomePageView, ServerFnError> {
         crate::public_chrome::copy_from_request_or_context(consume_context::<InjectedHome>).await;
     if !injected.content.service_bands.is_empty() {
         injected.content.service_query = crate::marketing_page::search_query().await;
+    }
+    if let Some(signals) = injected.content.signals.as_mut() {
+        let query =
+            dioxus_fullstack_core::FullstackContext::extract::<axum::extract::RawQuery, _>()
+                .await
+                .ok()
+                .and_then(|axum::extract::RawQuery(query)| query)
+                .unwrap_or_default();
+        signals.scene = sky_now::scene().asked(&query);
     }
     let application_store = consume_context::<store::application_store::ApplicationStore>();
     let testimonials = if injected.content.daybridge.is_some() {

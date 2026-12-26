@@ -3790,6 +3790,26 @@ a.nav-link:hover {
   gap: 0.75rem;
 }
 
+/* An invoice in the narrow overview column drops its action below the date rather than breaking either. */
+.portal-card--invoice {
+  flex-wrap: wrap;
+  white-space: nowrap;
+}
+
+.portal-card--invoice + .portal-card--invoice {
+  margin-block-start: 0.75rem;
+}
+
+/* Status over the row's one action, held to the trailing edge. */
+.portal-card__aside {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.5rem;
+  margin-inline-start: auto;
+  text-align: end;
+}
+
 .portal-card__title {
   font-size: 1.1rem;
   font-weight: 600;

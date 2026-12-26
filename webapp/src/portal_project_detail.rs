@@ -728,7 +728,7 @@ async fn project_detail_data() -> Result<ProjectDetailView, ServerFnError> {
         id,
         &code,
         true,
-        selected_tab == MatterTab::Billing,
+        matches!(selected_tab, MatterTab::Overview | MatterTab::Billing),
     )
     .await
     .map_err(server_error)?;
@@ -1500,20 +1500,7 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
                     if !view.invoices.is_empty() {
                         section { class: "card",
                             h2 { "Invoices" }
-                            for inv in view.invoices.iter() {
-                                div { class: "portal-card portal-card--split",
-                                    div {
-                                        div { class: "portal-card__title", "{inv.amount}" }
-                                        div { class: "portal-card__meta", "Status: {inv.status}" }
-                                        div { class: "portal-card__meta", "Issued: {inv.issued_on}" }
-                                    }
-                                    if inv.status == "Paid" {
-                                        span { class: "status-chip status-chip--paid", "Paid" }
-                                    } else {
-                                        span { class: "status-chip status-chip--due", "Due" }
-                                    }
-                                }
-                            }
+                            for row in view.invoices.clone() { crate::sections::InvoiceCard { row } }
                         }
                     }
                     if view.trust.any {
@@ -1625,9 +1612,33 @@ mod render_tests {
             ],
             ..Default::default()
         });
-        for expected in ["Status: Due", "Status: Paid", "2026-01-15", "2026-04-15"] {
+        for expected in [">Due<", ">Paid<", "2026-01-15", "2026-04-15"] {
             assert!(html.contains(expected), "{expected}");
         }
+    }
+
+    #[test]
+    fn the_overview_links_an_invoice_to_its_pdf_and_names_its_status() {
+        let href = "/portal/projects/synthetic/billing/invoices/issued/pdf";
+        let html = render_page(ProjectDetailView {
+            invoices: vec![
+                InvoiceView {
+                    status: "Paid".into(),
+                    pdf: InvoicePdfView::Ready {
+                        number: "INV-42".into(),
+                        href: href.into(),
+                    },
+                    ..Default::default()
+                },
+                InvoiceView {
+                    status: "Void".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        assert!(html.contains(&format!("href=\"{href}\"")), "{html}");
+        assert!(html.contains(">Void<") && !html.contains(">Due<"), "{html}");
     }
 
     #[test]
