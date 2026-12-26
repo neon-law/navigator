@@ -124,16 +124,13 @@ pub(crate) async fn load(
         .iter()
         .find(|project| Some(&project.id) == chosen.as_ref());
     let review = match (query.file_to, chosen) {
-        (Some(id), Some(option)) => match thread::review(db, actor, conversation.id, id).await {
-            Ok(review) => Some(review_view(
-                &review,
-                option,
-                &detail.messages,
-                query.filing_queued.unwrap_or(false),
-            )),
-            Err(InboxError::Denied | InboxError::NotFound) => None,
-            Err(error) => return Err(unavailable(error)),
-        },
+        (Some(id), Some(option)) => permitted(thread::review(db, actor, conversation.id, id).await)
+            .map_err(unavailable)?
+            .map(|review| {
+                let attachments_off = !workflows::trigger::inbox_attachment_filing_enabled();
+                let queued = query.filing_queued.unwrap_or(false);
+                review_view(&review, option, &detail.messages, attachments_off, queued)
+            }),
         _ => None,
     };
     Ok(Some(ThreadFilingView {
@@ -146,16 +143,29 @@ pub(crate) async fn load(
     }))
 }
 
+/// A refused review is absent; a failed one stays an error.
+#[cfg(feature = "server")]
+fn permitted(
+    review: Result<store::inbox_triage::thread::ThreadReview, store::inbox::InboxError>,
+) -> Result<Option<store::inbox_triage::thread::ThreadReview>, store::inbox::InboxError> {
+    use store::inbox::InboxError;
+
+    match review {
+        Err(InboxError::Denied | InboxError::NotFound) => Ok(None),
+        review => review.map(Some),
+    }
+}
+
 #[cfg(feature = "server")]
 fn review_view(
     review: &store::inbox_triage::thread::ThreadReview,
     project: &ProjectOption,
     messages: &[store::inbox::Message],
+    attachments_off: bool,
     queued: bool,
 ) -> FilingReviewView {
     use store::inbox_triage::thread::ItemState;
 
-    let attachments_off = !workflows::trigger::inbox_attachment_filing_enabled();
     let mut items = Vec::new();
     let mut fileable = false;
     let mut unfiled_attachments = false;
@@ -428,5 +438,222 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("1 of 3 items on file"), "{html}");
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn the_review_names_every_state_and_offers_kinds_only_while_attachments_file() {
+        use store::inbox_triage::thread::{
+            ItemState, ThreadAttachment, ThreadMessage, ThreadReview,
+        };
+
+        let message = |id, direction: &str, state, attachments| ThreadMessage {
+            message_id: uuid::Uuid::from_u128(id),
+            direction: direction.into(),
+            occurred_at: "2026-12-01T00:00:00Z".into(),
+            state,
+            attachments,
+        };
+        let notice = ThreadAttachment {
+            asset_id: uuid::Uuid::from_u128(9),
+            position: 0,
+            filename: "notice.txt".into(),
+            state: ItemState::NotFiled,
+        };
+        let review = ThreadReview {
+            project_id: uuid::Uuid::from_u128(1),
+            revision: "r1".into(),
+            messages: vec![
+                message(2, "inbound", ItemState::OnFile, vec![notice]),
+                message(3, "inbound", ItemState::FiledElsewhere, Vec::new()),
+                message(4, "outbound", ItemState::NotFileable, Vec::new()),
+            ],
+        };
+        let project = ProjectOption {
+            id: "p1".into(),
+            label: "Alpha (alpha)".into(),
+        };
+        let on = review_view(&review, &project, &[], false, true);
+        assert_eq!(
+            on.items
+                .iter()
+                .map(|item| (item.label.as_str(), item.state.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("Received 2026-12-01: ", "On file"),
+                ("notice.txt", "Not yet filed"),
+                ("Received 2026-12-01: ", "Already filed elsewhere"),
+                ("Sent 2026-12-01: ", "Not available to file"),
+            ]
+        );
+        assert!(on.fileable && on.queued && !on.attachments_off);
+        assert_eq!(
+            on.items[1].kind_field,
+            Some(format!("kind:{}:0", review.messages[0].message_id))
+        );
+        let off = review_view(&review, &project, &[], true, false);
+        assert!(!off.fileable && off.attachments_off);
+        assert_eq!(off.items[1].kind_field, None);
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn a_refused_review_is_hidden_and_a_failed_one_is_an_error() {
+        use store::inbox::InboxError;
+
+        assert!(matches!(permitted(Err(InboxError::Denied)), Ok(None)));
+        assert!(matches!(
+            permitted(Err(InboxError::Db("down".into()))),
+            Err(InboxError::Db(_))
+        ));
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One thread moves through each state the page shows.
+    async fn the_loader_suggests_a_matter_reviews_it_and_reports_what_it_holds() {
+        use store::persons::{self, NewPerson, Role};
+
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let owner = persons::create(
+                &db,
+                &NewPerson::with_role("Synthetic Owner", "owner@example.test", Role::Owner),
+            )
+            .await
+            .unwrap()
+            .id;
+            let (firm, _) = store::test_support::seed_firm_with_new_brand(&db, "sample").await;
+            let mut options = Vec::new();
+            for title in ["Sample other", "Sample matter"] {
+                let project =
+                    store::test_support::seed_project_on_firm(&db, Some(firm), title).await;
+                store::projects::add_participation(
+                    &db,
+                    project.id,
+                    owner,
+                    store::projects::participation_for_role(Role::Owner),
+                )
+                .await
+                .unwrap();
+                options.push(ProjectOption {
+                    id: project.id.to_string(),
+                    label: title.into(),
+                });
+            }
+            let matter: uuid::Uuid = options[1].id.parse().unwrap();
+            let incoming = |id| store::inbox::IngestInbound {
+                firm_id: firm,
+                project_id: None,
+                brand_key: None,
+                interaction_type: None,
+                provider_post_id: None,
+                parent_provider_message_id: None,
+                visibility: None,
+                channel: store::inbox::channel::EMAIL,
+                provider_account: "intake@example.test",
+                provider_message_id: id,
+                provider_thread_ref: Some("thread"),
+                external_address: "sender@example.test",
+                external_name: None,
+                subject: Some("Synthetic notice"),
+                body: "Synthetic notice text",
+                source_page: None,
+                source_channel: None,
+                matter_consent: false,
+                promotional_opt_in: false,
+                email_conversation_id: None,
+                attachments: Vec::new(),
+                occurred_at: "2026-12-01T00:00:00Z",
+                raw_storage_key: None,
+            };
+            let first = store::inbox::ingest_inbound(&db, &incoming("one@example.test"))
+                .await
+                .unwrap();
+            store::inbox::ingest_inbound(&db, &incoming("two@example.test"))
+                .await
+                .unwrap();
+            store::inbox_triage::record(
+                &db,
+                &store::inbox_triage::NewInboxTriage {
+                    message_id: first.message_id,
+                    firm_id: firm,
+                    suggested_project_id: Some(matter),
+                    project_confidence: Some(0.99),
+                    privilege: store::inbox_triage::PrivilegeLabel::NotPrivileged,
+                    privilege_confidence: Some(0.99),
+                    rationale: Some("Synthetic suggestion.".into()),
+                    model_id: None,
+                    prompt_version: store::inbox_triage::RULES_ONLY_PROMPT.into(),
+                    raw_output: None,
+                    disposition: store::inbox_triage::TriageDisposition::Suggested,
+                    labeled_example: false,
+                },
+            )
+            .await
+            .unwrap();
+            store::communications::ingest(
+                &db,
+                &store::communications::IngestArgs {
+                    project_id: matter,
+                    channel: store::communications::channel::EMAIL_INBOUND,
+                    direction: store::communications::direction::INBOUND,
+                    author_person_id: None,
+                    counterparty: Some("sender@example.test"),
+                    subject: None,
+                    body: "Synthetic notice text",
+                    source_ref: Some("eml:one@example.test"),
+                    asset_id: None,
+                    occurred_at: "2026-12-01T00:00:00Z",
+                },
+            )
+            .await
+            .unwrap();
+            let mut detail = store::inbox::intake_detail(&db, owner, first.conversation_id)
+                .await
+                .unwrap();
+            let page = async |detail: &store::inbox::IntakeDetail, query: String| {
+                let (parts, ()) = axum::http::Request::builder()
+                    .uri(format!("{INBOX_PATH}/thread?{query}"))
+                    .body(())
+                    .unwrap()
+                    .into_parts();
+                dioxus_fullstack_core::FullstackContext::new(parts)
+                    .scope(load(&db, owner, detail, options.clone()))
+                    .await
+            };
+
+            let closed = page(&detail, String::new()).await.unwrap().unwrap();
+            assert_eq!(closed.projects[0].id, matter.to_string());
+            assert_eq!(closed.suggestion.as_deref(), Some("Synthetic suggestion."));
+            assert_eq!((closed.filed[0].on_file, closed.filed[0].total), (1, 2));
+            assert!(closed.review.is_none() && !closed.refused);
+
+            let open = page(&detail, format!("file_to={matter}&filing_queued=true"))
+                .await
+                .unwrap()
+                .unwrap();
+            let review = open.review.unwrap();
+            assert!(review.queued && review.fileable);
+            assert_eq!(review.items.len(), 2);
+            assert!(review.items[0].label.ends_with("Synthetic notice text"));
+
+            let unknown = page(&detail, format!("file_to={}", uuid::Uuid::nil()))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(unknown.refused && unknown.review.is_none());
+
+            detail.conversation.project_id = Some(matter);
+            let assigned = page(&detail, String::new()).await.unwrap().unwrap();
+            assert_eq!(assigned.projects.len(), 1);
+
+            store::test_support::hide_table(&pg, "inbox_triage").await;
+            assert!(page(&detail, String::new()).await.is_err());
+            store::test_support::restore_table(&pg, "inbox_triage").await;
+
+            detail.conversation.channel = store::inbox::channel::SMS.into();
+            assert!(page(&detail, String::new()).await.unwrap().is_none());
+        })
+        .await;
     }
 }

@@ -62,7 +62,7 @@ fn refusals_hide_the_thread_and_explain_a_changed_list() {
 /// itself and files nothing, and the same list files on the next one.
 #[tokio::test]
 async fn a_confirmed_thread_reaches_the_filing_worker_through_either_door() {
-    store::test_support::with_native_application_fixture(|db, _| async move {
+    store::test_support::with_native_application_fixture(|db, pg| async move {
         let fixture = crate::gmail_inbox_archive::tests::archive_fixture(db).await;
         let db = &fixture.state.application_store;
         let conversation = fixture.target.conversation.id;
@@ -164,6 +164,31 @@ async fn a_confirmed_thread_reaches_the_filing_worker_through_either_door() {
         )
         .await;
         assert_eq!(denied.status(), StatusCode::NOT_FOUND);
+
+        store::test_support::hide_table(&pg, "project").await;
+        let failed = post(form(&review.revision)).await;
+        assert!(location(&failed).contains("error=The+thread+could+not+be+filed."));
+        assert!(matches!(
+            call(&project.code, None).await,
+            Err(ApiError::Db(_))
+        ));
+        store::test_support::restore_table(&pg, "project").await;
+        let denied = LawyerSession({
+            let mut outsider = session.clone();
+            outsider.person_id = Some(Uuid::now_v7());
+            outsider
+        });
+        let unseen = file_thread(
+            State(api.clone()),
+            denied,
+            Json(FileThreadRequest {
+                conversation,
+                project: project.code.clone(),
+                approval: None,
+            }),
+        )
+        .await;
+        assert!(matches!(unseen, Err(ApiError::NotFound)));
     })
     .await;
 }
