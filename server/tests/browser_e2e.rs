@@ -8321,14 +8321,8 @@ async fn the_compact_sidebar_persists_across_workspace_pages() {
         .goto(&format!("{}/app/inbox", base_url()))
         .await
         .unwrap();
-    let toggle = Locator::Css("[data-act='nav-compact']");
-    browser
-        .find(Locator::Css("[data-act='nav-compact']"))
-        .await
-        .unwrap()
-        .click()
-        .await
-        .unwrap();
+    let toggle = "[data-act='nav-compact']";
+    scroll_and_js_click(&browser, toggle).await;
     browser
         .wait()
         .for_element(Locator::Css("#shell.nav-compact"))
@@ -8343,12 +8337,12 @@ async fn the_compact_sidebar_persists_across_workspace_pages() {
         .for_element(Locator::Css("#shell.nav-compact"))
         .await
         .unwrap();
-    let button = browser.find(toggle).await.unwrap();
+    let button = browser.find(Locator::Css(toggle)).await.unwrap();
     assert_eq!(
         button.attr("aria-pressed").await.unwrap().as_deref(),
         Some("true")
     );
-    button.click().await.unwrap();
+    scroll_and_js_click(&browser, toggle).await;
     browser
         .wait()
         .for_element(Locator::Css("#shell:not(.nav-compact)"))
