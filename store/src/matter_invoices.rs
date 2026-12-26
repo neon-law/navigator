@@ -151,6 +151,9 @@ pub struct MatterInvoice {
     /// Payments moved into the collectible balance through an approved replacement.
     #[serde(default)]
     pub carried_payment_cents: i64,
+    /// Bank debits still clearing; none of it is received.
+    #[serde(default)]
+    pub clearing_cents: i64,
     #[serde(default)]
     pub replacement_state: Option<InvoiceReplacement>,
     pub currency: String,
@@ -205,6 +208,12 @@ impl MatterInvoice {
     pub fn balance_due_cents(&self) -> i64 {
         collectible_balance(self.status, self.amount_cents, self.amount_paid_cents)
     }
+
+    /// The part of the balance due that a bank debit is already clearing.
+    #[must_use]
+    pub fn processing_cents(&self) -> i64 {
+        self.clearing_cents.min(self.balance_due_cents())
+    }
 }
 
 fn collectible_balance(status: Status, amount_cents: i64, paid_cents: i64) -> i64 {
@@ -255,6 +264,8 @@ macro_rules! invoice_row {
         concat!(
             "to_jsonb(", $alias, ") || jsonb_build_object('amount_paid_cents', ",
             "coalesce((SELECT sum(p.amount_cents) FROM matter_invoice_payment p WHERE p.invoice_id = ",
+            $alias, ".id), 0)::bigint, 'clearing_cents', ",
+            "coalesce((SELECT sum(d.amount_cents) FROM invoice_debit d WHERE d.state = 'clearing' AND d.invoice_id = ",
             $alias, ".id), 0)::bigint, 'carried_payment_cents', ",
             "coalesce((WITH RECURSIVE prior AS (",
             "SELECT r.original_invoice_id,r.carried_cents FROM matter_invoice_replacement r ",

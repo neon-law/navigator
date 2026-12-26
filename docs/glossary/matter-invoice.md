@@ -14,6 +14,7 @@ Code: `store::matter_invoices::MatterInvoice`, `store::matter_invoices::Payment`
 - The destination is the matter's trust account, or the Firm's Operating account by a lawyer's recorded [Invoice
   Destination Approval](invoice-destination-approval.md).
 - Payments are immutable rows; an invoice is paid once they cover it, and a partial payment leaves a balance.
+- An [Invoice Debit](invoice-debit.md) still clearing is shown as processing and is not a payment.
 - A discount, write-off, or credit is a line with a reason. A credit draws on one source: an unused payment balance or a
   cleared trust transfer. Navigator checks matter and currency and reserves the amount when it records the draft, and
   checks clearance again before sending, including a transfer carried by a replacement. The allocation follows the

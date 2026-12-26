@@ -9318,3 +9318,17 @@ ALTER TABLE firm ADD CONSTRAINT firm_plan_contact_email_format CHECK (plan_conta
 -- Migration: 20261226003000_project_close_task_event_source.sql
 ALTER TABLE project_task_events DROP CONSTRAINT project_task_events_source_check;
 ALTER TABLE project_task_events ADD CONSTRAINT project_task_events_source_check CHECK (source IN ('google', 'forgejo', 'project_close'));
+
+-- Migration: 20261226190000_invoice_debit.sql
+-- A bank debit takes days to clear, and Stripe credits the invoice only once it does. This row is the debit's
+-- state machine: clearing, then cleared or failed. It never counts as money received.
+CREATE TABLE invoice_debit (
+    charge_id TEXT PRIMARY KEY CHECK (charge_id ~ '^(ch|py)_[A-Za-z0-9_]+$'),
+    invoice_id UUID NOT NULL REFERENCES matter_invoice(id),
+    amount_cents BIGINT NOT NULL CHECK (amount_cents > 0),
+    state TEXT NOT NULL CHECK (state IN ('clearing', 'cleared', 'failed')),
+    started_at TIMESTAMPTZ NOT NULL,
+    settled_at TIMESTAMPTZ,
+    CONSTRAINT invoice_debit_settled CHECK ((state = 'clearing') = (settled_at IS NULL))
+);
+CREATE INDEX invoice_debit_invoice ON invoice_debit (invoice_id);

@@ -37,6 +37,7 @@ pub mod gcp_cost_daily;
 pub mod general_nag;
 pub mod heartbeat;
 pub mod iceberg_archive;
+pub mod invoice_debit;
 pub mod invoice_reconciliation;
 pub mod linear_backlog;
 pub mod member_contacts;
@@ -219,6 +220,7 @@ pub struct Schedules {
     pub purchase_activation: Option<purchase_activation::Context>,
     pub relationship_graph: Option<relationship_graph::Context>,
     pub stripe_invoice_reconciliation: Option<Arc<dyn invoice_reconciliation::Source>>,
+    pub invoice_debit: Option<Arc<dyn invoice_debit::Source>>,
     pub billing_canary: Option<billing_canary::Context>,
     pub billing_digest: Option<billing_digest::Context>,
     pub notation_reset: Option<notation_reset::Context>,
@@ -254,6 +256,7 @@ impl Schedules {
             purchase_activation: application.purchase_activation,
             relationship_graph: application.relationship_graph,
             stripe_invoice_reconciliation: application.stripe_invoice_reconciliation,
+            invoice_debit: application.invoice_debit,
             ceo_digest: application.ceo_digest,
             workspace_credit_reconciliation: application.workspace_credit_reconciliation,
         }
@@ -619,6 +622,8 @@ impl Executor {
             schedules.stripe_invoice_reconciliation,
             invoice_reconciliation::register,
         )?;
+        let invoice_debits =
+            register_optional(&dbos, schedules.invoice_debit, invoice_debit::register)?;
         let timed_jobs =
             TimedJobs::register(&dbos, schedules.billing_canary, schedules.notation_reset)?;
         let billing_digest =
@@ -652,6 +657,12 @@ impl Executor {
         tracing::info!(app_name = APP_NAME, "DBOS launched");
         let stop = dbos::CancellationToken::new();
         let mut loops = vec![tokio::spawn(heartbeat::schedule(beat, clock, stop.clone()))];
+        if let Some(invoice_debits) = invoice_debits {
+            loops.push(tokio::spawn(invoice_debit::schedule(
+                invoice_debits,
+                stop.clone(),
+            )));
+        }
         if let Some(stripe_invoices) = stripe_invoices {
             loops.push(tokio::spawn(invoice_reconciliation::schedule(
                 stripe_invoices,
@@ -1572,6 +1583,10 @@ mod schedule_loop_tests {
             stub(&dbos, "StripeInvoiceReconciliation"),
             stop.clone(),
         )));
+        loops.push(tokio::spawn(invoice_debit::schedule(
+            stub(&dbos, "InvoiceDebit"),
+            stop.clone(),
+        )));
         let export = billing::gcp_cost_daily::ExportTable::parse(
             "example-project.billing.export",
             concat!("reader@", "example", ".iam.gserviceaccount.com"),
@@ -1908,6 +1923,7 @@ mod schedule_loop_tests {
                     stripe_invoice_reconciliation: Some(Arc::new(
                         invoice_reconciliation::tests::Listed::default(),
                     )),
+                    invoice_debit: Some(Arc::new(invoice_debit::tests::Script::default())),
                     relationship_graph: Some(relationship_graph::Context::new(Arc::new(
                         relationship_graph::tests::Script::default(),
                     ))),

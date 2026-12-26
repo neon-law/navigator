@@ -110,6 +110,7 @@ pub mod inbox_draft_submissions;
 
 pub mod inbox_import;
 pub mod inbox_triage;
+pub mod invoice_debits;
 pub mod invoice_destinations;
 pub mod iolta_accounts;
 pub mod iolta_withdrawals;

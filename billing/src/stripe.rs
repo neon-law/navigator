@@ -1314,6 +1314,8 @@ impl FinalizedInvoicePdf<'_> {
 #[derive(Deserialize)]
 pub struct InvoicePayment {
     pub id: String,
+    /// Null on Stripe until the payment is credited; read as zero.
+    #[serde(deserialize_with = "null_as_zero")]
     pub amount_paid: i64,
     pub status_transitions: PaymentTransitions,
     pub payment: PaymentReference,
@@ -1325,7 +1327,12 @@ pub struct InvoicePayment {
 
 #[derive(Deserialize)]
 pub struct PaymentTransitions {
+    #[serde(deserialize_with = "null_as_zero")]
     pub paid_at: i64,
+}
+
+fn null_as_zero<'de, D: serde::Deserializer<'de>>(value: D) -> Result<i64, D::Error> {
+    Option::<i64>::deserialize(value).map(Option::unwrap_or_default)
 }
 
 #[derive(Deserialize)]
@@ -1341,6 +1348,13 @@ pub struct InvoiceCharge {
     /// The sum Stripe has refunded against the charge so far.
     #[serde(default)]
     pub amount_refunded: i64,
+    #[serde(default)]
+    pub amount: i64,
+    #[serde(default)]
+    pub created: i64,
+    /// `pending` while a bank debit clears, then `succeeded` or `failed`.
+    #[serde(default)]
+    pub status: String,
     payment_intent: Option<String>,
     livemode: bool,
     /// Present only when expanded; [`StripeInvoiceClient::invoice_charges`]
@@ -1800,8 +1814,17 @@ impl StripeInvoiceClient<'_> {
         Ok(bytes)
     }
 
-    /// Paid Stripe allocations, paginated by Invoice Payment identity.
+    /// Paid Stripe allocations.
     pub async fn invoice_payments(&self, id: &str) -> Result<Vec<InvoicePayment>, BillingError> {
+        self.payment_pages(id, Some("paid")).await
+    }
+
+    /// Stripe allocations, credited or not, paginated by Invoice Payment identity.
+    async fn payment_pages(
+        &self,
+        id: &str,
+        status: Option<&str>,
+    ) -> Result<Vec<InvoicePayment>, BillingError> {
         #[derive(Deserialize)]
         struct Page {
             data: Vec<InvoicePayment>,
@@ -1813,7 +1836,8 @@ impl StripeInvoiceClient<'_> {
         let mut out = Vec::new();
         let mut cursor = None::<String>;
         loop {
-            let mut query = vec![("invoice", id), ("status", "paid"), ("limit", "100")];
+            let mut query = vec![("invoice", id), ("limit", "100")];
+            query.extend(status.map(|status| ("status", status)));
             if let Some(cursor) = cursor.as_deref() {
                 query.push(("starting_after", cursor));
             }
@@ -1824,7 +1848,8 @@ impl StripeInvoiceClient<'_> {
                 p.invoice != id
                     || p.livemode != self.live_mode()
                     || p.currency != "usd"
-                    || p.status != "paid"
+                    || status.is_some_and(|status| p.status != status)
+                    || (p.status == "paid" && p.status_transitions.paid_at == 0)
                     || !stripe_identifier(&p.id, "inpay_")
             }) {
                 return Err(provider_error("Stripe payment does not match its invoice"));
@@ -1857,13 +1882,14 @@ impl StripeInvoiceClient<'_> {
         self.check_sent(id, amount_cents, invoice)
     }
 
-    /// The charges behind the invoice's payments, disputes expanded, so
+    /// Every charge attempted for the invoice, including a bank debit still
+    /// clearing and one that failed, disputes expanded, so
     /// refunds and chargebacks read back under the same snapshot discipline
     /// the invoice status does (ENG-1441). A Stripe charge names its payment
     /// intent and not its invoice, so the invoice's payments lead to it.
     pub async fn invoice_charges(&self, id: &str) -> Result<Vec<InvoiceCharge>, BillingError> {
         let mut out = Vec::new();
-        for payment in self.invoice_payments(id).await? {
+        for payment in self.payment_pages(id, None).await? {
             if let Some(intent) = payment.payment.payment_intent {
                 out.extend(self.payment_charges(&intent).await?);
             }
@@ -2858,6 +2884,9 @@ mod one_off_tests {
             "id": "inpay_ach", "amount_paid": 100, "status_transitions": {"paid_at": 1_700_000_000},
             "payment": {"payment_intent": "pi_ach"}, "invoice": "in_ach", "livemode": false,
             "currency": "usd", "status": "paid"}, {
+            "id": "inpay_open", "amount_paid": null, "status_transitions": {"paid_at": null},
+            "payment": {"payment_intent": "pi_clearing"}, "invoice": "in_ach", "livemode": false,
+            "currency": "usd", "status": "open"}, {
             "id": "inpay_credit", "amount_paid": 100, "status_transitions": {"paid_at": 1_700_000_000},
             "payment": {}, "invoice": "in_ach", "livemode": false,
             "currency": "usd", "status": "paid"}]});
@@ -2886,6 +2915,16 @@ mod one_off_tests {
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(json!({"has_more": false,
                 "data": [{"id": "py_one", "payment_intent": "pi_ach", "livemode": false}]})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/v1/charges"))
+            .and(matchers::query_param("payment_intent", "pi_clearing"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"has_more": false,
+                "data": [{"id": "py_clearing", "payment_intent": "pi_clearing", "livemode": false,
+                    "status": "pending", "amount": 100, "created": 1_700_000_000}]})),
             )
             .mount(&server)
             .await;
@@ -2930,8 +2969,11 @@ mod one_off_tests {
         assert!(foreign.to_string().contains("invalid payment identity"));
         // A payment with no intent, such as an applied credit, has no charge.
         let charges = stripe.invoice_charges("in_ach").await.unwrap();
-        assert_eq!(charges.len(), 1);
+        assert_eq!(charges.len(), 2);
         assert_eq!(charges[0].id, "py_one");
+        // A debit still clearing is read before the payment is credited.
+        assert_eq!(charges[1].id, "py_clearing");
+        assert_eq!(charges[1].status, "pending");
         let refunds = stripe.charge_refunds("py_one").await.unwrap();
         assert_eq!(refunds.len(), 1);
         assert!(matches!(

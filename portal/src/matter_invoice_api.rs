@@ -1582,6 +1582,7 @@ mod tests {
             amount_cents: 10_000,
             amount_paid_cents: 0,
             carried_payment_cents: 0,
+            clearing_cents: 0,
             replacement_state: None,
             currency: "USD".into(),
             issued_on: None,
