@@ -2622,8 +2622,17 @@ exec '{}' "$@"
     }
 
     #[test]
-    fn a_closed_watch_stops_reading_requests() {
-        let (send, requests) = mpsc::channel(1);
+    fn the_watch_coalesces_requests_and_stops_reading_after_it_closes() {
+        let (send, mut requests) = mpsc::channel(1);
+        let mut ignored = &b"unknown\n"[..];
+        read_requests(&mut ignored, &send);
+        assert_eq!(requests.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+
+        let mut queued = &b"sync\nsync\n"[..];
+        read_requests(&mut queued, &send);
+        assert_eq!(requests.try_recv(), Ok(()));
+        assert_eq!(requests.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+
         drop(requests);
         let mut input = &b"sync\nsync\n"[..];
         read_requests(&mut input, &send);
