@@ -726,3 +726,46 @@ async fn changing_a_person_role_requires_an_exact_saved_role() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_plan_matter_draft_file_goes_from_the_firm_s_plan_contact_address() {
+    let site = Site::start().await;
+    std::fs::write(site.dir.path().join("body.txt"), "Please review.").unwrap();
+    std::fs::write(site.dir.path().join("navigator.yaml"), "project: sample\n").unwrap();
+    let host = site.server.uri();
+    let save = async |file: &str| {
+        let ran = site
+            .navigator(&[
+                "mail",
+                "draft",
+                "--host",
+                &host,
+                "--to",
+                "desk@plan.example",
+                "--subject",
+                "Hours",
+                "--body-file",
+                "body.txt",
+                "--eml",
+                file,
+            ])
+            .await;
+        ran.succeeded();
+        let saved = std::fs::read_to_string(site.dir.path().join(file)).unwrap();
+        (saved, ran.stderr)
+    };
+    let (saved, warning) = save("unchecked.eml").await;
+    assert!(!saved.contains("From:"));
+    assert!(warning.contains("could not check"), "{warning}");
+
+    site.answer(
+        "GET",
+        &site.door("legal-plan"),
+        200,
+        json!({ "plan_contact_email": "contact@firm.example" }),
+    )
+    .await;
+    let (saved, warning) = save("plan.eml").await;
+    assert!(saved.starts_with("X-Unsent: 1\r\nFrom: contact@firm.example\r\n"));
+    assert!(!warning.contains("could not check"), "{warning}");
+}

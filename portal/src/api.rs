@@ -390,6 +390,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             put(legal_plans_api::set_claim_filing),
         ),
         (
+            "PUT",
+            "/app/api/firms/{id}/legal-plans/{plan_id}/logo",
+            put(legal_plans_api::set_logo),
+        ),
+        (
             "GET",
             "/app/api/firms/{id}/legal-plans/{plan_id}/claim-forms",
             get(legal_plan_claim_forms_api::list),

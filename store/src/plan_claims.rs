@@ -765,6 +765,105 @@ async fn read_evidence(
     Ok(())
 }
 
+/// One dated exchange with the plan about a claim, in display order fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanExchange {
+    pub occurred_on: NaiveDate,
+    /// The Firm sent it; otherwise the plan did.
+    pub to_plan: bool,
+    pub what: &'static str,
+    pub benefit: String,
+    pub cents: Option<i64>,
+    pub reference: Option<String>,
+}
+
+impl Event {
+    /// What this event says passed between the Firm and the plan: who sent
+    /// it, what it was, its amount and reference. `None` for the Firm's own
+    /// bookkeeping.
+    fn exchange(&self) -> Option<(bool, &'static str, Option<i32>, Option<&str>)> {
+        Some(match self {
+            Self::Submission {
+                provider_reference,
+                claimed_cents,
+                ..
+            } => (
+                true,
+                "Claim filed",
+                *claimed_cents,
+                provider_reference.as_deref(),
+            ),
+            Self::GroupSubmission {
+                provider_reference,
+                claimed_cents,
+                ..
+            } => (
+                true,
+                "Claim filed",
+                Some(*claimed_cents),
+                Some(provider_reference),
+            ),
+            Self::Correction {
+                provider_reference,
+                claimed_cents,
+            } => (
+                true,
+                "Corrected claim filed",
+                *claimed_cents,
+                Some(provider_reference),
+            ),
+            Self::Approval { reference, cents } => {
+                (false, "Claim approved", Some(*cents), Some(reference))
+            }
+            Self::Denial { reference } => (false, "Claim denied", None, Some(reference)),
+            Self::Payment {
+                reference, cents, ..
+            } => (false, "Payment received", Some(*cents), Some(reference)),
+            Self::Reversal { reference, cents } => {
+                (false, "Payment reversed", Some(*cents), Some(reference))
+            }
+            _ => return None,
+        })
+    }
+}
+
+/// Every claim filing, decision and payment recorded with the plan on a
+/// Project, oldest first.
+///
+/// # Errors
+/// [`ClaimError`] when the Project's claims cannot be read.
+pub async fn exchanges(
+    pg: &PostgresDb,
+    project: Uuid,
+    firm: Uuid,
+) -> Result<Vec<PlanExchange>, ClaimError> {
+    let mut rows = Vec::new();
+    for claim in list(pg, project, firm).await? {
+        let grouped = claim
+            .evidence
+            .iter()
+            .any(|evidence| matches!(*evidence.event, Event::GroupSubmission { .. }));
+        for evidence in &claim.evidence {
+            // A group filing carries the same receipt as the entry it began from.
+            if grouped && matches!(*evidence.event, Event::Submission { .. }) {
+                continue;
+            }
+            if let Some((to_plan, what, cents, reference)) = evidence.event.exchange() {
+                rows.push(PlanExchange {
+                    occurred_on: evidence.occurred_on,
+                    to_plan,
+                    what,
+                    benefit: claim.state.work.benefit.clone(),
+                    cents: cents.map(i64::from),
+                    reference: reference.map(str::to_owned),
+                });
+            }
+        }
+    }
+    rows.sort_by_key(|row| row.occurred_on);
+    Ok(rows)
+}
+
 pub async fn list(pg: &PostgresDb, project: Uuid, firm: Uuid) -> Result<Vec<Claim>, ClaimError> {
     let mut tx = pg.pool().begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")

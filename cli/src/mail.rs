@@ -789,6 +789,30 @@ impl GmailClient {
         Ok(send_as.signature.unwrap_or_default())
     }
 
+    /// Refuse a sender Gmail would replace with the account's own address.
+    async fn require_send_as(&self, account: &str, sender: Option<&str>) -> Result<()> {
+        let Some(sender) = sender.filter(|sender| !sender.eq_ignore_ascii_case(account)) else {
+            return Ok(());
+        };
+        let alias: Result<SendAs> = self
+            .call(Operation::ReadSendAs, Some(sender), &[], None)
+            .await;
+        let verified = match alias {
+            Ok(alias) => alias
+                .verification_status
+                .is_none_or(|status| status == "accepted"),
+            Err(error) if GmailResponseStatus::not_found(&error) => false,
+            Err(error) => return Err(error.context("read the Gmail account's send-as addresses")),
+        };
+        anyhow::ensure!(
+            verified,
+            "mail on a Legal Plan matter goes from the Firm's plan contact address, and this Gmail \
+             account cannot send as it. Add the address in Gmail Settings > Accounts > Send mail as, \
+             then save the draft again. No draft was saved."
+        );
+        Ok(())
+    }
+
     async fn save_draft(&self, draft: &DraftMessage) -> Result<DraftResponse> {
         self.save_draft_bytes(
             draft.id.as_deref(),
@@ -1056,8 +1080,11 @@ struct MailProfile {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SendAs {
     signature: Option<String>,
+    /// Absent on the account's own address.
+    verification_status: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1363,6 +1390,13 @@ fn body_entity(body: &str, html: Option<&str>) -> Result<String> {
          Content-Transfer-Encoding: base64\r\n\r\n{}--{boundary}--\r\n",
         base64_lines(html.as_bytes())
     ))
+}
+
+/// A `From:` header line, or nothing when Gmail should fill in its own account.
+fn from_header(sender: Option<&str>) -> Result<String> {
+    sender.map_or(Ok(String::new()), |sender| {
+        Ok(format!("From: {}\r\n", safe_header(sender, "sender")?))
+    })
 }
 
 #[allow(clippy::too_many_arguments)] // each is a distinct header or MIME part
@@ -2700,7 +2734,8 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
                         path.display()
                     )
                 })?;
-                let unsent = format!("X-Unsent: 1\r\n{raw}");
+                let sender = plan_sender(signature.host.as_deref(), None).await;
+                let unsent = format!("X-Unsent: 1\r\n{}{raw}", from_header(sender.as_deref())?);
                 crate::files::write_open(&file, &path, unsent.as_bytes())?;
                 println!(
                     "Draft written unsent to {} with {} attachment(s); open it in the lawyer's mail client to review and send.",
@@ -2715,7 +2750,9 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
             } else {
                 ResolvedSignature::Omit
             };
+            let sender = plan_sender(signature.host.as_deref(), project.as_deref()).await;
             let request = DraftRequest {
+                sender,
                 to,
                 cc,
                 bcc,
@@ -2793,6 +2830,7 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
             std::fs::write(body.path(), job.sheet()).context("write the job sheet")?;
             let saved = save_draft_command(
                 DraftRequest {
+                    sender: plan_sender(signature.host.as_deref(), None).await,
                     to: vec![job.vendor.clone()],
                     cc: Vec::new(),
                     bcc: Vec::new(),
@@ -2980,6 +3018,8 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
 }
 
 struct DraftRequest {
+    /// The address the draft goes from; `None` leaves Gmail's own account.
+    sender: Option<String>,
     to: Vec<String>,
     cc: Vec<String>,
     bcc: Vec<String>,
@@ -3066,6 +3106,25 @@ fn announce_signature_resolution(resolved: &ResolvedSignature) {
             eprintln!("{}", signature.provenance);
         }
         ResolvedSignature::Gmail | ResolvedSignature::Omit | ResolvedSignature::Neither(_) => {}
+    }
+}
+
+/// The Firm's plan contact address when the draft belongs to a Legal Plan
+/// matter: `--project`, or this checkout's Project. A deployment that cannot
+/// answer is announced, and the draft then keeps the Gmail account's address.
+async fn plan_sender(host: Option<&str>, project: Option<&str>) -> Option<String> {
+    let project = project
+        .map(str::to_owned)
+        .or_else(|| current_project_context().0)?;
+    match crate::legal_plans::contact_address(host, &project).await {
+        Ok(address) => address,
+        Err(error) => {
+            eprintln!(
+                "warning: Navigator could not check whether this Project has a Legal Plan, so the draft \
+                 goes from your own address. Check the sender before you send it. ({error:#})"
+            );
+            None
+        }
     }
 }
 
@@ -3279,6 +3338,9 @@ where
     let attachments = load_attachments(&request.attach, body)?;
     let gmail = connect().await?;
     let profile = gmail.profile().await?;
+    gmail
+        .require_send_as(&profile.email_address, request.sender.as_deref())
+        .await?;
     let has_signature = !matches!(request.signature, ResolvedSignature::Omit);
     let (prepared, html) = if let Some((text, html)) = supplied {
         let signed = account_signed(
@@ -3332,6 +3394,7 @@ async fn create_draft(
     attachments: &[Attachment],
 ) -> Result<SavedDraft> {
     let DraftRequest {
+        sender,
         to,
         cc,
         bcc,
@@ -3381,7 +3444,7 @@ async fn create_draft(
     let draft = DraftMessage {
         id: None,
         thread_id: thread,
-        raw,
+        raw: format!("{}{raw}", from_header(sender.as_deref())?),
     };
     let result = Provider::save_draft(gmail, &draft).await?;
     let local_copy = drafts::project_copy(&result.id, draft.raw.as_bytes())?;
@@ -6549,6 +6612,7 @@ MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
         }) {
             let error = save_draft_command(
                 DraftRequest {
+                    sender: None,
                     host: None,
                     signature: configured_signature(),
                     to: vec!["client@example.test".into()],
@@ -6624,6 +6688,7 @@ MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
         let created = draft_with(
             &server,
             DraftRequest {
+                sender: None,
                 attach: vec![letter],
                 ..draft_request(body.clone(), &[], Some("Letter"), None)
             },
@@ -6633,6 +6698,7 @@ MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
         assert_eq!(created.attachments, 1);
 
         let update = |to: &[&str], body_file| DraftRequest {
+            sender: None,
             draft_id: Some(created.id.clone()),
             body_file,
             ..draft_request(body.clone(), to, None, None)
@@ -7465,6 +7531,55 @@ see docs/mail-cli.md#provision-gmail-for-navigator-mail."
     }
 
     #[tokio::test]
+    async fn a_plan_matter_draft_goes_from_the_firm_address_only_when_gmail_can_send_as_it() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
+
+        for (sender, status, verification, saved) in [
+            ("contact@firm.example", 200, "accepted", true),
+            ("contact@firm.example", 200, "pending", false),
+            ("contact@firm.example", 404, "", false),
+            ("contact@firm.example", 403, "", false),
+            ("LAWYER@example.test", 500, "", true),
+        ] {
+            let server = signature_stub("Example Attorney").await;
+            Mock::given(method("GET"))
+                .and(path(format!("/users/me/settings/sendAs/{sender}")))
+                .respond_with(
+                    ResponseTemplate::new(status)
+                        .set_body_json(json!({"verificationStatus": verification})),
+                )
+                .mount(&server)
+                .await;
+            let dir = tempfile::tempdir().unwrap();
+            let body_file = write_file(dir.path(), "body.txt", b"Please review.");
+            let request = DraftRequest {
+                sender: Some(sender.into()),
+                signature: ResolvedSignature::Omit,
+                ..gmail_signature_request(body_file, false, None)
+            };
+            let result = save_draft_command(request, || async {
+                Ok(GmailClient::with_base_url(
+                    "test-token".into(),
+                    Url::parse(&server.uri()).unwrap(),
+                ))
+            })
+            .await;
+            assert_eq!(result.is_ok(), saved, "{status} {verification}");
+            let requests = server.received_requests().await.unwrap();
+            let written = requests
+                .iter()
+                .find(|request| request.method.as_str() == "POST");
+            assert_eq!(written.is_some(), saved, "{status} {verification}");
+            if let Some(draft) = written {
+                let (_, raw) = decoded_draft(draft);
+                let from = format!("From: {sender}\r\n");
+                assert!(raw.starts_with(&from));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn an_unsigned_draft_does_not_read_gmail_signature_settings() {
         let server = signature_stub("Example Attorney").await;
         let dir = tempfile::tempdir().unwrap();
@@ -7615,6 +7730,7 @@ see docs/mail-cli.md#provision-gmail-for-navigator-mail."
 
         let missing = save_draft_command(
             DraftRequest {
+                sender: None,
                 host: None,
                 signature: configured_signature(),
                 to: vec!["a@x.test".into()],
@@ -7637,6 +7753,7 @@ see docs/mail-cli.md#provision-gmail-for-navigator-mail."
         std::fs::write(&body_file, "   \n").unwrap();
         let empty = save_draft_command(
             DraftRequest {
+                sender: None,
                 host: None,
                 signature: configured_signature(),
                 to: vec!["a@x.test".into()],
@@ -8741,6 +8858,7 @@ Can I sign electronically?\r\n\
         thread: Option<&str>,
     ) -> DraftRequest {
         DraftRequest {
+            sender: None,
             host: None,
             signature: configured_signature(),
             to: to.iter().map(|value| (*value).to_string()).collect(),

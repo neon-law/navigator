@@ -272,6 +272,7 @@ pub fn communications_tab(view: &LawyerDetailView) -> Element {
                 }
                 a { class: "btn", href: "/app/projects/{view.code}/inbox", "Matter inbox" }
             }
+            if let Some(plan) = &view.plan { {crate::plan_header::plan_log(plan, &view.plan_log)} }
             div { class: "card",
                 form { method: "post", action: "/app/projects/{view.code}/communications/note", "aria-label": "Add a note",
                     style: "padding:14px 16px;border-bottom:1px solid var(--rule);display:flex;flex-direction:column;gap:8px",
@@ -305,6 +306,12 @@ pub fn communications_tab(view: &LawyerDetailView) -> Element {
                 }
             }
             for message in &view.communications {
+                {communication_dialog(view, message)}
+            }
+            // A plan email outside this page of the feed still opens from the plan's history.
+            for message in view.plan_log.iter().filter_map(|row| row.message.as_ref())
+                .filter(|message| view.communications.iter().all(|shown| shown.id != message.id))
+            {
                 {communication_dialog(view, message)}
             }
             if view.communications_total > 0 {
@@ -497,6 +504,31 @@ mod tests {
         assert!(html.contains("Email received · Oct 30, 2026"), "{html}");
         assert!(html.contains("clerk@courts.example"), "{html}");
         assert!(html.contains("NEF re D.I. 12"), "{html}");
+    }
+
+    #[test]
+    fn a_plan_email_opens_once_whether_or_not_the_feed_shows_it() {
+        let email = |id: &str| CommunicationRow {
+            id: id.into(),
+            subject: Some("Claim received".into()),
+            ..note_row("Claim received")
+        };
+        let view = LawyerDetailView {
+            plan: Some(crate::plan_header::PlanHeader::default()),
+            plan_log: ["shown", "older"]
+                .map(|id| crate::plan_header::PlanLogRow {
+                    message: Some(email(id)),
+                    ..Default::default()
+                })
+                .into(),
+            communications: vec![email("shown")],
+            ..LawyerDetailView::default()
+        };
+        let html = dioxus_ssr::render_element(communications_tab(&view));
+        for id in ["shown", "older"] {
+            let dialog = format!(r#"<dialog id="communication-{id}""#);
+            assert_eq!(html.matches(&dialog).count(), 1, "{id}: {html}");
+        }
     }
 
     #[test]

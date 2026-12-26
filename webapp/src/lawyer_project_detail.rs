@@ -411,6 +411,12 @@ pub struct LawyerDetailView {
     pub billing_entries: Vec<TimeEntryRow>,
     #[serde(default)]
     pub billing_claims: Vec<crate::project_billing::PlanClaimRow>,
+    /// The matter's Legal Plan, shown on every tab; `None` without a plan or for a viewer who may not read it.
+    #[serde(default)]
+    pub plan: Option<crate::plan_header::PlanHeader>,
+    /// The Communications tab's dated history with that plan.
+    #[serde(default)]
+    pub plan_log: Vec<crate::plan_header::PlanLogRow>,
     #[serde(default)]
     pub billing_legal_plan: Option<crate::project_billing::LegalPlanView>,
     #[serde(default)]
@@ -915,6 +921,23 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
             }
             None => (None, Vec::new()),
         };
+    let legal_plan = match pg.as_ref().filter(|_| project.legal_plan_id.is_some()) {
+        Some(pg) => {
+            match crate::plan_header::plan_firm(
+                &application_store,
+                &project,
+                viewer,
+                store_role,
+                person_id,
+            )
+            .await?
+            {
+                Some(firm) => crate::plan_header::read(pg, firm, &project).await?,
+                None => None,
+            }
+        }
+        None => None,
+    };
     let running_timer = match (pg.as_ref(), person_id) {
         (Some(pg), Some(person_id)) => {
             crate::project_billing::read_timer(&application_store, pg, person_id, id).await?
@@ -1283,6 +1306,12 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         .await
         .map_err(server_error)?;
     }
+    let plan_log = match (pg.as_ref(), legal_plan.as_ref()) {
+        (Some(pg), Some((_, plan))) if active_tab == MatterTab::Communications => {
+            crate::plan_header::log(pg, plan, id, &correspondence).await?
+        }
+        _ => Vec::new(),
+    };
     let (communications, communications_offset, communications_total) =
         if active_tab == MatterTab::Communications {
             let page = crate::lawyer_project_communications::feed_page(
@@ -1455,6 +1484,8 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         stage,
         billing_entries,
         billing_claims,
+        plan: legal_plan.map(|(header, _)| header),
+        plan_log,
         billing_legal_plan,
         billing_annotations,
         billing_fees,

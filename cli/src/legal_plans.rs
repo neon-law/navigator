@@ -112,6 +112,20 @@ pub enum LegalPlansCmd {
         #[arg(long, value_enum)]
         proof: Vec<ClaimProof>,
     },
+    /// Set the logo lawyers see on every matter linked to the plan. Publish
+    /// the image first with `navigator site asset upload`.
+    #[command(group(clap::ArgGroup::new("logo").required(true).args(["asset", "clear"])))]
+    Logo {
+        /// The plan's name, as `list` shows it.
+        #[arg(long)]
+        plan: String,
+        /// The published image's key, for example `brand/plans/example.svg`.
+        #[arg(long)]
+        asset: Option<String>,
+        /// Remove the logo; matters show the plan's name.
+        #[arg(long)]
+        clear: bool,
+    },
     /// Add a plan to the Firm's vocabulary.
     Create {
         /// The plan's name, unique in the Firm, for example `ARAG`.
@@ -628,19 +642,7 @@ async fn firm_command(base: &str, token: &str, firm: &str, action: LegalPlansCmd
             form_title,
             proof,
         } => {
-            let plans = call(client.get(&route).bearer_auth(token), "list").await?;
-            let id = plans
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|row| {
-                    row["name"]
-                        .as_str()
-                        .is_some_and(|name| name.eq_ignore_ascii_case(plan.trim()))
-                })
-                .and_then(|row| row["id"].as_str())
-                .ok_or_else(|| anyhow!("the Firm has no plan named {plan}"))?
-                .to_owned();
+            let id = plan_id(&client, &route, token, &plan).await?;
             let body = json!({
                 "file_with": file_with, "subject": subject, "invoice_to": invoice_to,
                 "form_title": form_title, "proof": proof,
@@ -651,6 +653,17 @@ async fn firm_command(base: &str, token: &str, firm: &str, action: LegalPlansCmd
                     .bearer_auth(token)
                     .json(&body),
                 "claim filing",
+            )
+            .await
+        }
+        LegalPlansCmd::Logo { plan, asset, .. } => {
+            let id = plan_id(&client, &route, token, &plan).await?;
+            call(
+                client
+                    .put(format!("{route}/{id}/logo"))
+                    .bearer_auth(token)
+                    .json(&json!({ "logo_object_key": asset })),
+                "logo",
             )
             .await
         }
@@ -673,6 +686,36 @@ async fn firm_command(base: &str, token: &str, firm: &str, action: LegalPlansCmd
             call(client.post(route).bearer_auth(token).json(&body), "create").await
         }
     }
+}
+
+/// The id of the Firm's plan named `plan`, ignoring case.
+async fn plan_id(client: &reqwest::Client, route: &str, token: &str, plan: &str) -> Result<String> {
+    let plans = call(client.get(route).bearer_auth(token), "list").await?;
+    plans
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| {
+            row["name"]
+                .as_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case(plan.trim()))
+        })
+        .and_then(|row| row["id"].as_str())
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow!("the Firm has no plan named {plan}"))
+}
+
+/// The Firm's plan contact address when `project` has a Legal Plan.
+pub(crate) async fn contact_address(host: Option<&str>, project: &str) -> Result<Option<String>> {
+    let (route, token, _) = project_route(host, Some(project)).await?;
+    let plan = call(
+        reqwest::Client::new()
+            .get(format!("{route}/legal-plan"))
+            .bearer_auth(token),
+        "legal-plan",
+    )
+    .await?;
+    Ok(plan["plan_contact_email"].as_str().map(str::to_owned))
 }
 
 /// The Project's API route, from `--project` or this checkout's
@@ -2281,6 +2324,24 @@ mod dispatch_tests {
                 .unwrap(),
             json!({"saved": true})
         );
+        for asset in [Some("brand/plans/example.svg"), None] {
+            Mock::given(method("PUT"))
+                .and(path(format!("{route}/{plan}/logo")))
+                .and(body_json(json!({ "logo_object_key": asset })))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"logo": asset})))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let logo = LegalPlansCmd::Logo {
+                plan: "example plan".into(),
+                asset: asset.map(str::to_owned),
+                clear: asset.is_none(),
+            };
+            assert_eq!(
+                firm_command(&base, "token", &firm, logo).await.unwrap(),
+                json!({"logo": asset})
+            );
+        }
         let missing = firm_command(&base, "token", &firm, filing("Other Plan"))
             .await
             .unwrap_err();

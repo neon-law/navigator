@@ -142,6 +142,7 @@ pub mod owner_home;
 pub mod people;
 pub mod person_show;
 pub mod personal_chart;
+pub mod plan_header;
 pub mod plan_intake;
 pub mod playbooks;
 pub mod portal_project_detail;

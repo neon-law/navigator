@@ -1396,6 +1396,7 @@ mod tests {
                 reporting_requirements: None,
                 inserted_at: Utc::now(),
                 claim_filing: None,
+                logo_object_key: None,
             },
             LegalPlan {
                 id: Uuid::now_v7(),
@@ -1408,6 +1409,7 @@ mod tests {
                 reporting_requirements: None,
                 inserted_at: Utc::now(),
                 claim_filing: None,
+                logo_object_key: None,
             },
         ];
         assert_eq!(

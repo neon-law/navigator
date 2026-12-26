@@ -213,6 +213,9 @@ fn replacement_headers(request: &DraftRequest) -> Result<Vec<(&'static str, Stri
             headers.push((name, value));
         }
     }
+    if let Some(sender) = &request.sender {
+        headers.push(("From", safe_header(sender, "sender")?.to_owned()));
+    }
     if let Some(subject) = &request.subject {
         let value = safe_header(subject, "subject")?;
         anyhow::ensure!(!value.is_empty(), "subject is required");
@@ -705,6 +708,7 @@ mod listing_tests {
 
     fn request(to: &[&str], subject: Option<&str>) -> DraftRequest {
         DraftRequest {
+            sender: None,
             to: to.iter().map(|value| (*value).to_owned()).collect(),
             cc: vec!["  ".into(), "copy@example.com".into()],
             bcc: Vec::new(),
@@ -740,6 +744,11 @@ mod listing_tests {
             &("Subject", "Plain subject".to_owned())
         );
         assert_eq!(replacement_headers(&request(&[], None)).unwrap().len(), 1);
+        let mut plan_matter = request(&[], None);
+        plan_matter.sender = Some("contact@firm.example".into());
+        assert!(replacement_headers(&plan_matter)
+            .unwrap()
+            .contains(&("From", "contact@firm.example".to_owned())));
     }
 
     #[test]

@@ -3184,13 +3184,13 @@ route_allow if {
     object.get(input.session, "source", "") != "ci"
 }
 
-# A plan's claim-filing rules: Firm data, behind the handler's
+# A plan's claim-filing rules and logo: Firm data, behind the handler's
 # plan-management capability.
 route_allow if {
     count(input.path) == 7
     array.slice(input.path, 0, 3) == ["app", "api", "firms"]
     input.path[4] == "legal-plans"
-    input.path[6] == "claim-filing"
+    input.path[6] in {"claim-filing", "logo"}
     input.method == "PUT"
     is_lawyer(input.session)
 }
