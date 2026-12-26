@@ -911,12 +911,28 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn project_pdf_filing_keeps_two_internal_documents_on_completion_replay() {
-        packet_completion_replay(false).await;
+        packet_completion_replay(PacketCompletion::Filing).await;
     }
 
     #[tokio::test]
     async fn approved_service_proof_completion_replay_preserves_the_dri_filing_task() {
-        packet_completion_replay(true).await;
+        packet_completion_replay(PacketCompletion::ServiceProof {
+            designate_dri: true,
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn approved_service_proof_completion_replay_leaves_the_task_unassigned_without_a_dri() {
+        packet_completion_replay(PacketCompletion::ServiceProof {
+            designate_dri: false,
+        })
+        .await;
+    }
+
+    enum PacketCompletion {
+        Filing,
+        ServiceProof { designate_dri: bool },
     }
 
     async fn seed_approved_service_proof(
@@ -925,6 +941,7 @@ pub(crate) mod tests {
         project: Uuid,
         account: Uuid,
         envelope: Uuid,
+        is_dri: bool,
     ) -> Uuid {
         use store::persons::{NewPerson, Role};
         use store::project_envelopes::service_proof::{self, Approval, Review};
@@ -936,9 +953,15 @@ pub(crate) mod tests {
             Role::Lawyer,
         );
         let dri = store::test_support::ensure_person(db, &person).await.id;
-        designate_dri(db, project, dri, DriSide::Lawyer)
-            .await
-            .unwrap();
+        if is_dri {
+            designate_dri(db, project, dri, DriSide::Lawyer)
+                .await
+                .unwrap();
+        } else {
+            store::postgres::participation::add_on(pg, project, dri)
+                .await
+                .unwrap();
+        }
         let review = Review {
             pdf_sha256: "0".repeat(64),
             document_name: "Document.pdf".into(),
@@ -961,7 +984,7 @@ pub(crate) mod tests {
         dri
     }
 
-    async fn packet_completion_replay(service_proof: bool) {
+    async fn packet_completion_replay(completion: PacketCompletion) {
         use super::{reconcile, DocuSignSignatureProvider, Outcome, PostgresDb, Receipt, Utc};
         use serde_json::json;
         use std::sync::Arc;
@@ -980,8 +1003,8 @@ pub(crate) mod tests {
             let id = Uuid::now_v7();
             assert!(record_packet_draft(&pg, firm, account, project.id, id, true).await.unwrap());
             assert!(!record_packet_draft(&pg, firm, account, project.id, id, false).await.unwrap());
-            let dri = if service_proof {
-                Some(seed_approved_service_proof(&db, &pg, project.id, account, id).await)
+            let reviewer = if let PacketCompletion::ServiceProof { designate_dri } = completion {
+                Some((seed_approved_service_proof(&db, &pg, project.id, account, id, designate_dri).await, designate_dri))
             } else {
                 None
             };
@@ -1031,13 +1054,14 @@ pub(crate) mod tests {
                 let mut ids: Vec<_> = files.iter().map(|file| file.id).collect();
                 ids.sort_unstable();
                 let tasks = store::tasks::list_for_project(&pg, project.id).await.unwrap();
-                if let Some(dri) = dri {
+                if let Some((lawyer, is_dri)) = reviewer {
                     let [task] = tasks.as_slice() else { panic!("expected one filing Task"); };
-                    assert_eq!(task.assignee_id, Some(dri));
+                    assert_eq!(task.assignee_id, is_dri.then_some(lawyer));
                     assert_eq!(task.state, store::tasks::TaskState::Todo);
                     let details = task.body.as_deref().unwrap();
                     assert!(details.contains(&id.to_string()));
                     assert!(ids.iter().all(|id| details.contains(&id.to_string())));
+                    assert_eq!(details.contains("Assign a lawyer DRI"), !is_dri);
                     if let Some(previous) = previous_task {
                         assert_eq!(task.id, previous);
                         assert_eq!(task.title, "File signed proof through the court portal");
@@ -1047,7 +1071,7 @@ pub(crate) mod tests {
                             title: Some("File signed proof through the court portal".into()),
                             ..Default::default()
                         };
-                        store::tasks::update(&pg, project.id, task.id, dri, &patch).await.unwrap();
+                        store::tasks::update(&pg, project.id, task.id, lawyer, &patch).await.unwrap();
                     }
                 } else {
                     assert!(tasks.is_empty());
