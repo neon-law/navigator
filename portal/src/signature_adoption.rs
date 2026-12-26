@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use cloud::StorageService;
-use store::signatures::SignatureProvider::DocuSign;
+use store::signatures::{seal::SignerBinding, SignatureProvider::DocuSign};
 use uuid::Uuid;
 
 use crate::api::ApiError;
@@ -18,7 +18,7 @@ pub(crate) async fn require_current_signers(
     provider: &dyn SignatureProvider,
     envelope: &ExternalEnvelope,
     draft: (&str, &str),
-) -> Result<(), ApiError> {
+) -> Result<Vec<SignerBinding>, ApiError> {
     use crate::retainer_walk::WorkflowDriveError;
     use crate::signature::SignatureError;
     use crate::signature_flow::{
@@ -78,11 +78,27 @@ pub(crate) async fn require_current_signers(
         Err(WorkflowDriveError::Signature(SignatureError::FirmSigner)) => {
             mismatches.push("firm");
         }
-        Ok(_) => {}
+        Ok(recipient) => {
+            if !mismatches.is_empty() {
+                return Err(ApiError::EnvelopeSignerMismatch(mismatches));
+            }
+            let mut bindings = vec![SignerBinding {
+                role: "client".into(),
+                mailbox: client.email,
+                bar_number: None,
+            }];
+            if let Some(recipient) = recipient {
+                let bar_number =
+                    crate::signature_flow::firm_signer_bar(db, project, &recipient.email).await;
+                bindings.push(SignerBinding {
+                    role: recipient.role,
+                    mailbox: recipient.email,
+                    bar_number,
+                });
+            }
+            return Ok(bindings);
+        }
         Err(error) => return Err(error.into()),
-    }
-    if mismatches.is_empty() {
-        return Ok(());
     }
     Err(ApiError::EnvelopeSignerMismatch(mismatches))
 }

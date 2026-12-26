@@ -79,6 +79,9 @@ mod scriptless_workspace;
 #[path = "common/scriptless_viewers.rs"]
 mod scriptless_viewers;
 
+#[path = "common/signature_seal_browser.rs"]
+mod signature_seal_browser;
+
 /// Record response status and structural failure markers, never input values or raw HTML.
 async fn failure_page_context(c: &Client) -> String {
     let result = c.execute(

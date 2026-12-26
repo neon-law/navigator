@@ -382,6 +382,11 @@ pub trait SignatureProvider: Send + Sync {
         false
     }
 
+    /// The Firm account used by this resolved provider for envelope operations.
+    fn account_uuid(&self) -> Option<Uuid> {
+        None
+    }
+
     /// Whether signature requests leave the test or demo provider.
     fn delivers_live_signatures(&self) -> bool {
         false
@@ -2793,6 +2798,10 @@ impl DocuSignSignatureProvider {
 
 #[async_trait]
 impl SignatureProvider for DocuSignSignatureProvider {
+    fn account_uuid(&self) -> Option<Uuid> {
+        self.account_id().parse().ok()
+    }
+
     fn delivers_live_signatures(&self) -> bool {
         self.request_url("").is_ok_and(|url| {
             url.host_str()

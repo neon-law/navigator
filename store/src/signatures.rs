@@ -30,6 +30,8 @@ use uuid::Uuid;
 
 use crate::application_store::ApplicationStore;
 
+pub mod seal;
+
 /// The e-signature (and, for [`crate::notarizations`], notarization)
 /// provider that executed a request. A closed set keeps call sites and the
 /// webhook from inventing provider strings; today the firm signs

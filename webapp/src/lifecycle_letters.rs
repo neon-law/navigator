@@ -349,6 +349,7 @@ mod tests {
                 notation_id,
                 title: "Engagement letter".into(),
                 state: "END".into(),
+                seal: None,
             }];
             let envelope_id = uuid::Uuid::now_v7();
             let run_envelopes = HashMap::from([(notation_id, envelope_id.to_string())]);

@@ -6526,11 +6526,13 @@ a.nav-steps__step:focus-visible {
 .navigator-signature__seal {
   border: 6px double var(--nav-color-primary);
   border-radius: 50%;
+  break-inside: avoid;
   display: inline-block;
   /* The 50% radius curves in hard at the corners: generous padding keeps the
    * last signer line clear of the ring. */
-  margin: var(--nav-space-2) 0 0;
+  margin: var(--nav-space-2) var(--nav-space-2) 0 0;
   max-width: 26rem;
+  overflow-wrap: anywhere;
   padding: calc(var(--nav-space-4) + var(--nav-space-3)) calc(var(--nav-space-4) * 2);
   text-align: center;
 }

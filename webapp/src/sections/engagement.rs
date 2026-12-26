@@ -17,7 +17,9 @@
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::components::{Callout, CalloutTone, NotationDocument, NotationDocumentData};
+use crate::components::{
+    Callout, CalloutTone, NotationDocument, NotationDocumentData, SignatureSeal, SignatureSealData,
+};
 
 /// The DOM id of the engagement letter's draft, distinct from the
 /// `notation_document` section's so both can share one page.
@@ -51,6 +53,9 @@ pub struct LetterDocument {
     pub status: String,
     /// The document's page.
     pub href: String,
+    /// The provider evidence for this exact filed copy.
+    #[serde(default)]
+    pub seal: Option<SignatureSealData>,
 }
 
 /// The `engagement_letter` section's data.
@@ -60,6 +65,9 @@ pub struct EngagementLetterView {
     pub filed: Vec<LetterDocument>,
     /// The page's draft, shown only when nothing is filed at all.
     pub draft: PageDraft,
+    /// An open or ended request before a signed copy was filed.
+    #[serde(default)]
+    pub pending_seal: Option<SignatureSealData>,
 }
 
 /// Compact status for the Project's Onboarding tab.
@@ -205,6 +213,7 @@ impl EngagementLetterView {
                 draft.clone()
             },
             filed,
+            pending_seal: None,
         }
     }
 
@@ -247,14 +256,19 @@ pub fn EngagementLetterSection(view: EngagementLetterView) -> Element {
                 if !view.filed.is_empty() {
                     ul { class: "matter-section__rows",
                         for letter in view.filed.iter() {
-                            li { class: "matter-section__row",
-                                a { class: "nav-link", href: "{letter.href}", strong { "{letter.title}" } }
-                                if !letter.detail.is_empty() {
-                                    " · "
-                                    span { "{letter.detail}" }
+                            li {
+                                div { class: "matter-section__row",
+                                    a { class: "nav-link", href: "{letter.href}", strong { "{letter.title}" } }
+                                    if !letter.detail.is_empty() {
+                                        " · "
+                                        span { "{letter.detail}" }
+                                    }
+                                    " "
+                                    span { class: "status-chip", "{letter.status}" }
                                 }
-                                " "
-                                span { class: "status-chip", "{letter.status}" }
+                                if let Some(seal) = letter.seal.clone() {
+                                    SignatureSeal { seal }
+                                }
                             }
                         }
                     }
@@ -274,6 +288,9 @@ pub fn EngagementLetterSection(view: EngagementLetterView) -> Element {
                             NotationDocument { document, id: ENGAGEMENT_DRAFT_ID.to_string(), open: true }
                         },
                     }
+                }
+                if let Some(seal) = view.pending_seal {
+                    SignatureSeal { seal }
                 }
             }
         }
@@ -328,6 +345,7 @@ pub struct OnboardingRun {
     pub notation_id: uuid::Uuid,
     pub title: String,
     pub state: String,
+    pub seal: Option<SignatureSealData>,
 }
 
 /// The Onboarding run whose document key holds `asset`'s bytes, if any.
@@ -383,49 +401,91 @@ pub fn filed_letters(
     lens: super::PageLens,
 ) -> (bool, Vec<LetterDocument>) {
     let mut filed_any = false;
-    let mut letters: Vec<(&store::assets::Asset, LetterDocument)> = assets
-        .iter()
-        .map(|asset| (asset, filing_run(asset, runs)))
-        .filter(|(asset, run)| is_letter(asset, *run))
-        .inspect(|_| filed_any = true)
-        .filter(|(asset, _)| {
-            lens != super::PageLens::Client
-                || asset.visibility == store::documents::visibility::CLIENT
-        })
-        .map(|(asset, run)| {
-            let filename = asset
-                .filename
-                .clone()
-                .or_else(|| asset.slug.clone())
-                .unwrap_or_else(|| "Engagement letter".to_string());
-            let (title, detail) = match run {
-                Some(run) => (run.title.clone(), filename),
-                None => (filename, String::new()),
-            };
-            (
-                asset,
-                LetterDocument {
-                    title,
-                    detail,
-                    status: letter_status(asset, run),
-                    href: format!(
-                        "{}/projects/{code}/documents/{}",
-                        if lens == super::PageLens::Client {
-                            "/portal"
-                        } else {
-                            "/app"
-                        },
-                        asset.id
-                    ),
-                },
-            )
-        })
-        .collect();
+    let mut letters: Vec<(&store::assets::Asset, LetterDocument)> =
+        assets
+            .iter()
+            .map(|asset| (asset, filing_run(asset, runs)))
+            .filter(|(asset, run)| is_letter(asset, *run))
+            .inspect(|_| filed_any = true)
+            .filter(|(asset, _)| {
+                lens != super::PageLens::Client
+                    || asset.visibility == store::documents::visibility::CLIENT
+            })
+            .map(|(asset, run)| {
+                let filename = asset
+                    .filename
+                    .clone()
+                    .or_else(|| asset.slug.clone())
+                    .unwrap_or_else(|| "Engagement letter".to_string());
+                let (title, detail) = match run {
+                    Some(run) => (run.title.clone(), filename),
+                    None => (filename, String::new()),
+                };
+                (
+                    asset,
+                    LetterDocument {
+                        title,
+                        detail,
+                        status: letter_status(asset, run),
+                        seal: run
+                            .and_then(|run| run.seal.as_ref())
+                            .filter(|seal| {
+                                seal.signed_sha256.as_deref() == Some(asset.sha256_hex.as_str())
+                                    && asset.metadata.as_ref().and_then(|metadata| {
+                                        metadata["docusign_envelope_id"].as_str()
+                                    }) == seal.envelope_id.as_deref()
+                            })
+                            .cloned(),
+                        href: format!(
+                            "{}/projects/{code}/documents/{}",
+                            if lens == super::PageLens::Client {
+                                "/portal"
+                            } else {
+                                "/app"
+                            },
+                            asset.id
+                        ),
+                    },
+                )
+            })
+            .collect();
     letters.sort_by_key(|(asset, _)| std::cmp::Reverse(asset.inserted_at));
     (
         filed_any,
         letters.into_iter().map(|(_, letter)| letter).collect(),
     )
+}
+
+/// Compose the engagement section from the Project's current and filed evidence.
+#[cfg(feature = "server")]
+pub(super) async fn load_letter_view(
+    db: &store::application_store::ApplicationStore,
+    storage: &dyn cloud::StorageService,
+    project: &store::projects::Project,
+    assets: &[store::assets::Asset],
+    lens: super::PageLens,
+    draft: &PageDraft,
+) -> Result<EngagementLetterView, String> {
+    let mut runs = onboarding_runs(db, project.id).await?;
+    for run in &mut runs {
+        if let Ok(Some(notation)) = store::notations::find_by_id(db, run.notation_id).await {
+            run.seal = crate::signature_seal_evidence::for_notation(
+                db,
+                storage,
+                &notation,
+                lens == super::PageLens::Lawyer,
+            )
+            .await;
+        }
+    }
+    let (filed_any, letters) = filed_letters(&project.code, assets, &runs, lens);
+    let mut view = EngagementLetterView::new(filed_any, letters, draft);
+    view.pending_seal = runs
+        .first()
+        .and_then(|run| run.seal.as_ref())
+        .filter(|seal| !seal.state.is_sealed())
+        .cloned();
+    Ok(view)
 }
 
 /// Every Onboarding Notation run on the matter.
@@ -454,6 +514,7 @@ pub async fn onboarding_runs(
                     notation_id: notation.id,
                     title: template.title.clone(),
                     state: notation.state.clone(),
+                    seal: None,
                 }
             })
         })
@@ -511,6 +572,7 @@ pub(crate) mod tests {
                 notation_id,
                 title: "Sample onboarding letter".into(),
                 state: "END".into(),
+                seal: None,
             }],
             &[],
             &[super::ExecutedSignature {
@@ -567,6 +629,7 @@ pub(crate) mod tests {
                 detail: "letter_signed.pdf".into(),
                 status: "Signed through DocuSign on 2026-10-01".into(),
                 href: "/app/projects/sample-transactional/documents/0190".into(),
+                seal: None,
             }],
             &PageDraft::Body(outline()),
         );
@@ -680,6 +743,7 @@ pub(crate) mod tests {
                 notation_id: uuid::Uuid::now_v7(),
                 title: "Sample Engagement Letter".into(),
                 state: "END".into(),
+                seal: None,
             }
         }
 

@@ -50,6 +50,8 @@ pub struct ChecklistItem {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignatureRow {
     pub signatory: String,
+    #[serde(default)]
+    pub seal: Option<crate::components::SignatureSealData>,
     pub instrument: String,
     /// `Sent`, `Signed`, `Declined`, `Voided`, or `Expired`.
     pub status: String,
@@ -285,15 +287,20 @@ pub fn SignatureTrackerSection(rows: Vec<SignatureRow>) -> Element {
                 } else {
                     ul { class: "matter-section__rows",
                         for row in rows.iter() {
-                            li { class: "matter-section__row", "data-status": "{row.status}",
-                                strong { "{row.signatory}" }
-                                " · {row.instrument}"
-                                if !row.detail.is_empty() {
-                                    " · "
-                                    span { class: "matter-cards__meta", "{row.detail}" }
+                            li { "data-status": "{row.status}",
+                                div { class: "matter-section__row",
+                                    strong { "{row.signatory}" }
+                                    " · {row.instrument}"
+                                    if !row.detail.is_empty() {
+                                        " · "
+                                        span { class: "matter-cards__meta", "{row.detail}" }
+                                    }
+                                    " "
+                                    Badge { tone: tone(&row.status), "{row.status}" }
                                 }
-                                " "
-                                Badge { tone: tone(&row.status), "{row.status}" }
+                                if let Some(seal) = row.seal.clone() {
+                                    crate::components::SignatureSeal { seal }
+                                }
                             }
                         }
                     }
@@ -663,8 +670,19 @@ pub mod derive {
                     SignatureState::Voided => ("Voided", sent),
                     SignatureState::Expired => ("Expired", sent),
                 };
+                let seal = instrument.signature_seals.get(&signature.id).cloned();
+                let signatory = match seal.as_ref().filter(|seal| seal.state.is_sealed()) {
+                    Some(seal) => seal
+                        .signers
+                        .iter()
+                        .map(|s| s.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    None => signatory,
+                };
                 out.push(SignatureRow {
                     signatory,
+                    seal,
                     instrument: instrument.title.clone(),
                     status: status.to_string(),
                     detail,
@@ -984,6 +1002,46 @@ pub mod derive {
             assert_eq!(rows[0].detail, "Signed 2026-10-09");
             assert_eq!(rows[1].signatory, "Lead investor");
             assert!(rows[1].detail.contains("signed so far: Client"), "{rows:?}");
+        }
+
+        #[test]
+        fn the_signature_tracker_shows_verified_signers_in_provider_order() {
+            use crate::components::{SealRole, SealSigner, SealState, SignatureSealData};
+            use crate::sections::{tests::render, SectionView};
+            use store::signatures::SignatureState;
+
+            let mut instrument = agreement("END");
+            let signed = signature(SignatureState::Completed);
+            instrument.signature_seals.insert(
+                signed.id,
+                SignatureSealData {
+                    state: SealState::Signed,
+                    provider: "docusign".into(),
+                    signed_at: signed.signed_at.clone(),
+                    signers: vec![
+                        SealSigner {
+                            name: "Synthetic Witness".into(),
+                            role: SealRole::ThirdParty,
+                            ..SealSigner::default()
+                        },
+                        SealSigner {
+                            name: "Synthetic Buyer".into(),
+                            ..SealSigner::default()
+                        },
+                    ],
+                    ..SignatureSealData::default()
+                },
+            );
+            instrument.signatures.push(signed);
+            instrument.signer_names.push("Draft contact".into());
+
+            let rows = signatures(&[&instrument]);
+            assert_eq!(rows[0].signatory, "Synthetic Witness, Synthetic Buyer");
+            let html = render(SectionView::SignatureTracker(rows));
+            assert!(html.contains(r#"data-state="executed""#));
+            assert!(html.contains("Synthetic Witness — third party"));
+            assert!(html.contains("Synthetic Buyer — client"));
+            assert!(!html.contains("Draft contact"));
         }
 
         #[test]
@@ -1312,6 +1370,7 @@ mod section_tests {
     fn every_signature_status_renders() {
         for status in ["Sent", "Signed", "Declined"] {
             let html = render(SectionView::SignatureTracker(vec![SignatureRow {
+                seal: None,
                 signatory: "Synthetic Investor".into(),
                 instrument: "Synthetic agreement".into(),
                 status: status.into(),
