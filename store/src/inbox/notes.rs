@@ -140,10 +140,8 @@ async fn authorize(
                 .is_some_and(|viewer| {
                     !matches!(viewer, MatterViewer::Client | MatterViewer::ClientDri)
                 }),
-            None if found.mailbox_id.is_some() || person.role == Role::Owner => true,
-            None => crate::firm_membership_records::reaches_intake(actor, found.firm_id)
-                .await
-                .map_err(|error| InboxError::Db(error.to_string()))?,
+            None if found.mailbox_id.is_some() => true,
+            None => super::triage_reviewer_may_resolve(db, &person, found.firm_id).await?,
         };
     if allowed {
         Ok(())

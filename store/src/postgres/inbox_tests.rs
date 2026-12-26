@@ -19,7 +19,7 @@ use crate::inbox::{channel, delivery, direction, notes, purpose, InboxError, Ing
 use crate::persons::{self, NewPerson, Role};
 use crate::postgres::fixtures::{connect, fresh_schema};
 use crate::projects::{self, NewProject};
-use crate::test_support::seed_entity;
+use crate::test_support::{hide_table, restore_table, seed_entity};
 use uuid::Uuid;
 
 /// The `OutboundTransport` that fails the test if anything is dispatched.
@@ -3108,6 +3108,36 @@ async fn a_message_note_on_an_unfiled_firm_conversation_needs_intake_access() {
             notes::list(&f.db, outsider, unfiled.conversation_id).await,
             Err(InboxError::Denied)
         ));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn message_note_storage_failures_are_errors_and_never_an_empty_list() {
+    let f = fixture().await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let email = unfiled_email(&f, "note-storage", "first@example.com").await;
+        let note = notes::NewMessageNote {
+            id: Uuid::from_u128(7),
+            conversation_id: email.conversation_id,
+            message_id: email.message_id,
+            body: "Synthetic private note",
+        };
+        for (table, reader) in [
+            ("inbox_message_note", f.owner),
+            ("person_firm_role", f.lawyer),
+        ] {
+            hide_table(&f.pg, table).await;
+            assert!(matches!(
+                notes::list(&f.db, reader, email.conversation_id).await,
+                Err(InboxError::Db(_))
+            ));
+            assert!(matches!(
+                notes::add(&f.db, reader, &note).await,
+                Err(InboxError::Db(_))
+            ));
+            restore_table(&f.pg, table).await;
+        }
     })
     .await;
 }
