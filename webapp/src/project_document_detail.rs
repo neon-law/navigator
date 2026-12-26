@@ -62,6 +62,10 @@ pub struct DocumentFacts {
     /// The byte URL for PDF.js. `None` unless the document is a PDF candidate.
     #[serde(default)]
     pub viewer_src: Option<String>,
+    /// The link that opens the synced copy in Navigator Desktop, for the
+    /// Firm's side of the matter.
+    #[serde(default)]
+    pub desktop_href: Option<String>,
     /// The matter this document is filed on.
     pub back_href: String,
     /// The Documents tab in the reader's workspace.
@@ -247,6 +251,9 @@ async fn load() -> Result<DocumentDetailView, ServerFnError> {
     let evidence_share_href = (store_lens == store::access::ProjectLens::Lawyer
         && store::evidence_shares::eligible(&doc))
     .then(|| format!("{base}/{project_code}/documents/{doc_id}/evidence-shares"));
+    let desktop_href = (store_lens != store::access::ProjectLens::Client)
+        .then(|| desktop_href(&project_code, &doc))
+        .flatten();
     Ok(DocumentDetailView {
         firm_name,
         document: Some(DocumentFacts {
@@ -261,6 +268,7 @@ async fn load() -> Result<DocumentDetailView, ServerFnError> {
             download_href,
             evidence_share_href,
             viewer_src,
+            desktop_href,
             back_href: format!("{base}/{project_code}"),
             documents_href: Some(format!("{base}/{project_code}/documents")),
         }),
@@ -269,6 +277,18 @@ async fn load() -> Result<DocumentDetailView, ServerFnError> {
         logo,
         tokens_href,
     })
+}
+
+/// Where Navigator Desktop shows this document once sync has downloaded it. A
+/// document with no slug is never synced.
+#[cfg(feature = "server")]
+fn desktop_href(project_code: &str, doc: &store::assets::Asset) -> Option<String> {
+    use model::document_pointers::{desktop_link, documents_path, Folder, MatterFolder};
+    let folder = Folder::parse_optional(doc.folder.as_deref())
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| MatterFolder::for_kind(doc.kind.as_deref().unwrap_or_default()).into());
+    desktop_link(project_code, &documents_path(doc.slug.as_deref()?, &folder))
 }
 
 /// Load one filed matter document through the caller's own lens.
@@ -372,6 +392,9 @@ fn document_body(doc: &DocumentFacts, firm_name: &str) -> Element {
                 " "
                 span { class: "muted", "(signed link valid for one hour)" }
             }
+            if let Some(href) = doc.desktop_href.as_deref() {
+                p { a { href: "{href}", "Open in Navigator Desktop" } }
+            }
             if let Some(href) = doc.evidence_share_href.as_deref() {
                 p { a { href: "{href}", "Share WhatsApp timeline" } }
             }
@@ -473,6 +496,7 @@ mod tests {
             download_href: "/app/projects/X/documents/Y/download".to_string(),
             evidence_share_href: None,
             viewer_src: None,
+            desktop_href: None,
             back_href: "/app/projects/X".to_string(),
             documents_href: Some("/app/projects/X/documents".to_string()),
         }
@@ -492,6 +516,21 @@ mod tests {
         };
         let html = dioxus_ssr::render_element(document_body(&client, "Neon Law"));
         assert!(!html.contains(">Documents<"), "{html}");
+    }
+
+    #[test]
+    fn a_firm_reader_can_open_the_synced_copy_in_the_mac_app() {
+        let html = dioxus_ssr::render_element(document_body(&facts(), "Neon Law"));
+        assert!(!html.contains("Navigator Desktop"), "{html}");
+        let synced = DocumentFacts {
+            desktop_href: Some("navigator://files/X/documents/a.pdf".to_string()),
+            ..facts()
+        };
+        let html = dioxus_ssr::render_element(document_body(&synced, "Neon Law"));
+        assert!(
+            html.contains(r#"href="navigator://files/X/documents/a.pdf""#),
+            "{html}"
+        );
     }
 
     #[test]

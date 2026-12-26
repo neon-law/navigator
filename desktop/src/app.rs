@@ -7,7 +7,7 @@ mod media;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -17,7 +17,9 @@ use desktop::{site, ProjectState, Status, Watch};
 use dioxus::desktop::tao::event::Event;
 use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 use dioxus::prelude::*;
+use model::document_pointers::desktop_link_path;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+use tokio::sync::watch;
 
 const STYLE: &str = include_str!("app.css");
 /// How long to wait before starting a watch that ended.
@@ -25,6 +27,17 @@ const RETRY: Duration = Duration::from_secs(30);
 
 /// The running watch, so quitting the app also ends it.
 static WATCH: Mutex<Option<Child>> = Mutex::new(None);
+
+/// The file the last opened link names. It keeps a link that started the app
+/// until the window is ready to show it.
+static LINKED_FILE: LazyLock<watch::Sender<Option<PathBuf>>> =
+    LazyLock::new(|| watch::Sender::new(None));
+
+fn open_links<'a>(links: impl IntoIterator<Item = &'a str>) {
+    if let Some(path) = links.into_iter().find_map(desktop_link_path) {
+        LINKED_FILE.send_replace(Some(path));
+    }
+}
 
 pub fn launch() {
     let window = WindowBuilder::new()
@@ -34,10 +47,10 @@ pub fn launch() {
     let config = Config::new()
         .with_window(window)
         .with_menu(None)
-        .with_custom_event_handler(|event, _| {
-            if matches!(event, Event::LoopDestroyed) {
-                stop_watch();
-            }
+        .with_custom_event_handler(|event, _| match event {
+            Event::LoopDestroyed => stop_watch(),
+            Event::Opened { urls } => open_links(urls.iter().map(AsRef::as_ref)),
+            _ => {}
         });
     LaunchBuilder::desktop().with_cfg(config).launch(App);
 }
@@ -165,6 +178,21 @@ fn Shell(site: Option<String>) -> Element {
         status.set(Status::default());
         sync.set(mode);
     };
+    let mut selected = use_signal(|| None::<PathBuf>);
+    let library_selected = use_signal(|| None::<PathBuf>);
+    use_future(move || async move {
+        let mut linked = LINKED_FILE.subscribe();
+        loop {
+            let path = linked.borrow_and_update().clone();
+            if path.is_some() {
+                selected.set(path);
+                pane.set(Pane::Files);
+            }
+            if linked.changed().await.is_err() {
+                return;
+            }
+        }
+    });
     let automatic_key = "automatic";
     rsx! {
         style { {STYLE} }
@@ -186,10 +214,10 @@ fn Shell(site: Option<String>) -> Element {
                 class: "app-pane",
                 aria_label: "Files",
                 hidden: pane() != Pane::Files,
-                files::Browse { view: View::Projects, refreshed }
+                files::Browse { view: View::Projects, refreshed, selected }
             }
             section { class: "app-pane", aria_label: "Library", hidden: pane() != Pane::Library,
-                files::Browse { view: View::Library, refreshed }
+                files::Browse { view: View::Library, refreshed, selected: library_selected }
             }
             section { class: "app-pane", aria_label: "Chats", hidden: pane() != Pane::Chats, chats::Chats {} }
             section { class: "app-pane sync-pane", aria_label: "Sync", hidden: pane() != Pane::Sync,
@@ -505,6 +533,32 @@ mod tests {
         assert!(!html.contains(r#"aria-label="Chats" hidden"#), "{html}");
         assert!(html.contains("Starting…"), "{html}");
         assert!(!html.contains("remembered.example.test"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn an_opened_link_shows_its_file() {
+        open_links([
+            "https://www.example.com/",
+            "navigator://files/sample/notes/a.md",
+        ]);
+        assert_eq!(*LINKED_FILE.borrow(), None);
+        open_links(["navigator://files/sample-estate/documents/Work%20Product/memo.md"]);
+        let mut dom = VirtualDom::new_with_props(Shell, ShellProps { site: None });
+        dom.rebuild_in_place();
+        let shown = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                dom.wait_for_work().await;
+                dom.render_immediate(&mut dioxus::core::NoOpMutations);
+                let html = dioxus_ssr::render(&dom);
+                if html.contains(r#"aria-label="Chats" hidden"#) {
+                    return html;
+                }
+            }
+        })
+        .await
+        .expect("the link opens Files");
+        assert!(!shown.contains(r#"aria-label="Files" hidden"#), "{shown}");
+        LINKED_FILE.send_replace(None);
     }
 
     #[test]
