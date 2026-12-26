@@ -108,11 +108,12 @@ Signals (`signals/`):
 
 Signals is the consumer Brand for credit and privacy monitoring. Every page that names it says it is in beta and claims
 no monitoring today. The page states one monthly price for credit, privacy, and death monitoring, plain explanations,
-and trusted contacts. A Legal help section offers misdemeanor and infraction defense, and name changes at cost, under a
-separate written agreement. The subscription includes no lawyer review, dispute letters, or credit repair. The beta form
-collects an email address only; it takes no payment and starts no monitoring. The painting beside the offer carries the
-mark and no caption. The server paints it for the hour and the National Weather Service report in San Francisco. Two
-links under it step the weather and the time of day, and it holds still for reduced motion.
+and trusted contacts. A Legal help section offers misdemeanor and infraction defense, and name changes for the court and
+publication fees alone, under a separate written agreement. The subscription includes no lawyer review, dispute letters,
+or credit repair. The beta form collects an email address only; it takes no payment and starts no monitoring. The
+painting beside the offer carries the mark and no caption. The server paints it for the hour and the National Weather
+Service report in San Francisco. Two links under it step the weather and the time of day, and it holds still for reduced
+motion.
 
 Daybridge's homepage offers a contact form dialog and consultation booking for agreed or contested divorce. The contact
 page offers booking, phone, and email. The homepage links to Vesta Estate Planning for a review after divorce under a

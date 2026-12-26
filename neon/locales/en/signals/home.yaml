@@ -10,11 +10,11 @@ plan:
   - [Death monitoring, "An alert when a death is reported."]
   - [Plain explanations, "What changed, what it may mean, and where to find official information."]
   - [Trusted contacts, "Someone you trust, notified too. You decide what they see, and you can remove them at any time."]
-price: "$50 a month once enrollment opens. Joining the beta list takes no payment and does not start monitoring."
+price: "$50 a month for all of it, death monitoring included, once enrollment opens. Joining the beta list takes no payment and does not start monitoring."
 help_heading: Legal help
 help:
   - [Misdemeanor and infraction defense, "Charged with a misdemeanor or cited for an infraction? A lawyer can defend you."]
-  - [Name changes, "We handle name changes at cost."]
+  - [Name changes, "You pay the court and publication fees. Our time is free."]
 help_terms: Legal help is separate from the monthly price and starts with a written agreement. We take cases where our lawyers are licensed.
 help_action: Ask about legal help
 limits_heading: Good to know
