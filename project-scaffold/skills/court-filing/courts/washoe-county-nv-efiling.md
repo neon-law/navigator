@@ -165,9 +165,8 @@ navigator project efiling record "mail/<YYYY.MM.DD_subject>.eml" \
   --filed-on <YYYY-MM-DD> --host <host>
 ```
 
-Pass `mail save` a bare Gmail **message id** (from `navigator mail search`) or a `mail.google.com` message URL. The
-conversation view's `#all/thread-f:…|msg-f:…` URL is refused as "neither a Gmail web URL nor a Gmail message id"; do not
-retry with it.
+Pass `mail save` a bare Gmail **message id** (from `navigator mail search`) or a `mail.google.com` message URL,
+including the conversation view's `#all/thread-f:…|msg-f:…` form.
 
 - **Unconfirmed:** whether `efiling record` reads an eFlex email's transaction number. If it refuses, keep the `.eml`,
   say so, and do not retry with invented flags. File a hand-downloaded stamped copy with `navigator project efiling pair
