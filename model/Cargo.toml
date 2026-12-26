@@ -21,6 +21,7 @@ chrono.workspace = true
 hex.workspace = true
 include_dir.workspace = true
 mail-parser.workspace = true
+percent-encoding.workspace = true
 rand_core_06.workspace = true
 regex-syntax.workspace = true
 reqwest.workspace = true

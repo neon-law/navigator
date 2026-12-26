@@ -443,7 +443,7 @@ async fn import_all(
                 &state.application_store,
                 firm_id,
                 ingested.message_id,
-                &message.counterparty_address,
+                Some(&message.counterparty_address),
             )
             .await
             .map_err(|error| inbox_error(&error))?;

@@ -174,31 +174,129 @@ async fn case_projects_for_review(
     .map_err(|error| InboxError::Db(error.to_string()))
 }
 
-/// Create the review proposal for an accepted email in a scoped Inbox.
+/// What a message says about its Project by exact code.
+#[derive(Debug, PartialEq, Eq)]
+enum NamedCode {
+    None,
+    /// A `PROJECT:` tag that is not the exact code of an open Project.
+    UnknownTag,
+    /// The open Projects the message names, never empty.
+    Projects(Vec<Uuid>),
+}
+
+/// Read a Project's exact code from a message. A `PROJECT: <code>` line that
+/// opens the body decides alone. Otherwise the subject may carry a hyphenated
+/// code as a whole word; a one-word code reads like an ordinary name, so only
+/// the tag can name it.
+fn named_code(subject: &str, body: &str, projects: &[crate::inbox::ProjectChoice]) -> NamedCode {
+    let first_line = body.trim_start().lines().next().unwrap_or_default();
+    if let Some((_, tag)) = first_line
+        .split_once(':')
+        .filter(|(label, _)| label.trim().eq_ignore_ascii_case("project"))
+    {
+        return projects
+            .iter()
+            .find(|project| project.code.eq_ignore_ascii_case(tag.trim()))
+            .map_or(NamedCode::UnknownTag, |project| {
+                NamedCode::Projects(vec![project.id])
+            });
+    }
+    let named: Vec<Uuid> = projects
+        .iter()
+        .filter(|project| {
+            project.code.contains('-')
+                && crate::project_costs::project_code_token_match(&project.code, subject)
+        })
+        .map(|project| project.id)
+        .collect();
+    if named.is_empty() {
+        NamedCode::None
+    } else {
+        NamedCode::Projects(named)
+    }
+}
+
+/// The proposal and its reason when a message names a code. `None` leaves the
+/// decision to the case number and the correspondent.
+fn code_decision(
+    code: &NamedCode,
+    case_projects: &[Uuid],
+    sender: &crate::inbox::assign_match::MatchOutcome,
+) -> Option<(Option<Uuid>, &'static str)> {
+    use crate::inbox::assign_match::MatchOutcome;
+    let project = match code {
+        NamedCode::None => return None,
+        NamedCode::UnknownTag => {
+            return Some((
+                None,
+                "The PROJECT tag is not the code of an open Project in this Firm. Choose the correct Project.",
+            ))
+        }
+        NamedCode::Projects(named) => match named.as_slice() {
+            [project] => project,
+            _ => {
+                return Some((
+                    None,
+                    "The subject names several Project codes. Choose the correct Project.",
+                ))
+            }
+        },
+    };
+    let sender_differs = matches!(
+        sender,
+        MatchOutcome::Assigned { project_id } | MatchOutcome::Proposed { project_id }
+            if project_id != project
+    );
+    if sender_differs || case_projects.iter().any(|case| case != project) {
+        return Some((
+            None,
+            "The Project code and the other evidence name different Projects. Choose the correct Project.",
+        ));
+    }
+    Some((
+        Some(*project),
+        "The message names the exact code of one open Project in this Firm.",
+    ))
+}
+
+/// Create the review proposal for an accepted email in a scoped Inbox. An
+/// exact Project code leads, then the case number and the correspondent. A
+/// message with no `counterparty` stays inside the Firm, so it waits for
+/// review only when it names a code.
 pub async fn stage_mailbox_review(
     db: &ApplicationStore,
     firm: Uuid,
     message: Uuid,
-    counterparty: &str,
+    counterparty: Option<&str>,
 ) -> Result<(), InboxError> {
     use crate::inbox::assign_match::{decide, LeftReason, MatchOutcome};
     if find_for_message(db, message).await?.is_some() {
         return Ok(());
     }
+    let message_row = crate::inbox::message_by_id(db, message)
+        .await?
+        .ok_or(InboxError::NotFound)?;
+    let conversation = conversation_for_message(db, message).await?;
+    let code = named_code(
+        conversation.subject.as_deref().unwrap_or_default(),
+        &message_row.body,
+        &crate::inbox::projects_in_firm(db, firm).await?,
+    );
+    if counterparty.is_none() && code == NamedCode::None {
+        return Ok(());
+    }
+    let counterparty = counterparty.unwrap_or_default();
     let matches =
         crate::inbox::assignment_candidates(db, vec![(firm, counterparty.trim().to_owned())], None)
             .await?
             .into_values()
             .collect::<Vec<_>>();
     let sender_match = decide(counterparty, &matches);
-    let message_row = crate::inbox::message_by_id(db, message)
-        .await?
-        .ok_or(InboxError::NotFound)?;
     let facts = message_row.correspondence_facts.unwrap_or_else(|| {
         model::correspondence::read(&model::correspondence::strip_quoted(&message_row.body))
     });
     let case_projects = case_projects_for_review(firm, &facts.case_numbers).await?;
-    let (suggested_project_id, reason) = match (case_projects.as_slice(), sender_match) {
+    let (suggested_project_id, reason) = code_decision(&code, &case_projects, &sender_match).unwrap_or(match (case_projects.as_slice(), sender_match) {
         ([case_project], MatchOutcome::Assigned { project_id } | MatchOutcome::Proposed { project_id })
             if *case_project == project_id =>
         {
@@ -223,7 +321,7 @@ pub async fn stage_mailbox_review(
             None,
             "The correspondent and case evidence do not identify one open Project. Choose the correct Project.",
         ),
-    };
+    });
     let proposal = NewInboxTriage {
         message_id: message,
         firm_id: firm,
@@ -879,6 +977,27 @@ pub async fn pending_attachment_filings(
         .collect())
 }
 
+/// The approval and Project document of an attachment filing that landed.
+///
+/// # Errors
+///
+/// Propagates PostgreSQL failures.
+pub async fn filed_attachment(
+    job: AttachmentFilingAttempt,
+) -> Result<Option<(AttachmentFilingApproval, Uuid)>, InboxError> {
+    let pg = crate::inbox::inbox_authority().await?;
+    let row: Option<(sqlx::types::Json<AttachmentFilingApproval>, Uuid)> = sqlx::query_as(
+        "SELECT approval, result_asset_id FROM inbox_attachment_filing
+         WHERE id = $1 AND attempt = $2 AND state = 'filed'",
+    )
+    .bind(job.id)
+    .bind(job.attempt)
+    .fetch_optional(pg.pool())
+    .await
+    .map_err(|error| InboxError::Db(error.to_string()))?;
+    Ok(row.map(|(approval, asset)| (approval.0, asset)))
+}
+
 /// Load only the opaque worker input for a pending attachment filing.
 ///
 /// # Errors
@@ -1392,8 +1511,9 @@ fn triage_pg_error(_error: crate::postgres::matter::MatterAuthorityError) -> Inb
 #[cfg(test)]
 mod tests {
     use super::{
-        automated_disposition, find_for_message, privilege_label, record, ClassifierOutput,
-        NewInboxTriage, PrivilegeLabel, TriageDisposition, RULES_ONLY_PROMPT,
+        automated_disposition, find_for_message, named_code, privilege_label, record,
+        ClassifierOutput, NamedCode, NewInboxTriage, PrivilegeLabel, TriageDisposition,
+        RULES_ONLY_PROMPT,
     };
     use crate::inbox::InboxError;
     use uuid::Uuid;
@@ -1402,6 +1522,43 @@ mod tests {
         ClassifierOutput {
             privileged,
             privilege_confidence: confidence,
+        }
+    }
+
+    #[test]
+    fn only_an_exact_project_code_names_a_project() {
+        let project = |id: u128, code: &str| crate::inbox::ProjectChoice {
+            id: Uuid::from_u128(id),
+            code: code.into(),
+            name: "Synthetic Matter".into(),
+            description: None,
+        };
+        let projects = [
+            project(1, "sample-estate"),
+            project(2, "sample-estate-two"),
+            project(3, "widget"),
+        ];
+        let one = |id| NamedCode::Projects(vec![Uuid::from_u128(id)]);
+        for (subject, body, expected) in [
+            ("Fwd: [Sample-Estate] deed", "", one(1)),
+            ("Fwd: sample-estate-two", "", one(2)),
+            ("sample-estates, sample estate", "", NamedCode::None),
+            ("Your widget order", "sample-estate", NamedCode::None),
+            ("", "\n project : WIDGET \nSee below.", one(3)),
+            ("sample-estate", "PROJECT: widget", one(3)),
+            ("sample-estate", "PROJECT: widgets", NamedCode::UnknownTag),
+            ("", "Hello.\nPROJECT: widget", NamedCode::None),
+            (
+                "sample-estate and sample-estate-two",
+                "",
+                NamedCode::Projects(vec![Uuid::from_u128(1), Uuid::from_u128(2)]),
+            ),
+        ] {
+            assert_eq!(
+                named_code(subject, body, &projects),
+                expected,
+                "{subject} / {body}"
+            );
         }
     }
 

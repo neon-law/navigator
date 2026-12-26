@@ -676,8 +676,66 @@ async fn a_teammates_relayed_copy_is_filed_to_the_recipients_project_once_approv
         let filed = filed().await.unwrap();
         assert_eq!(filed.len(), 1);
         assert_eq!(filed[0].channel, "email_outbound");
+
+        assert_tagged_forward_is_reviewed(
+            &db,
+            &webhook,
+            actor,
+            &teammate.email,
+            (project.id, &project.code),
+        )
+        .await;
     })
     .await;
+}
+
+/// A teammate's forward to the group alone waits for review when it opens with
+/// the Project's exact code.
+async fn assert_tagged_forward_is_reviewed(
+    db: &ApplicationStore,
+    webhook: &Router,
+    actor: Uuid,
+    sender: &str,
+    project: (Uuid, &str),
+) {
+    let raw = format!(
+        "From: Synthetic Teammate <{}>\r\nTo: desk@group.example.test\r\n\
+         Date: Fri, 02 Jan 2026 13:00:00 +0000\r\n\
+         Message-ID: <tagged@example.com>\r\n\
+         Subject: Fwd: Synthetic notice\r\n\r\nPROJECT: {}\r\n\r\nSee below.\r\n",
+        sender, project.1
+    );
+    assert_eq!(
+        deliver(
+            webhook,
+            "synthetic-inbound",
+            "desk@receiver.example.test",
+            &raw,
+            "{@example.com : pass}"
+        )
+        .await,
+        StatusCode::ACCEPTED
+    );
+    let review = store::inbox_triage::list_for_review(db, actor)
+        .await
+        .unwrap();
+    let tagged = review
+        .iter()
+        .find(|item| {
+            item.triage
+                .rationale
+                .as_deref()
+                .is_some_and(|reason| reason.contains("exact code"))
+        })
+        .expect("the tagged forward waits for review");
+    assert_eq!(tagged.triage.suggested_project_id, Some(project.0));
+    let approval = store::inbox_triage::filing_action_for_review(db, actor, tagged)
+        .await
+        .unwrap()
+        .expect("the tagged forward can be filed");
+    store::inbox_triage::file_approved_message(db, &approval)
+        .await
+        .unwrap();
 }
 
 const NOTICE_ID: &str = "notice-copy@example.test";

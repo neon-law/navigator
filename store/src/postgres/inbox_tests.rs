@@ -627,7 +627,7 @@ async fn inbox_case_evidence_suggests_a_project_without_attributing_the_message(
             &f.db,
             f.firm,
             message.message_id,
-            mail.external_address,
+            Some(mail.external_address),
         )
         .await
         .unwrap();
@@ -646,6 +646,98 @@ async fn inbox_case_evidence_suggests_a_project_without_attributing_the_message(
                 .unwrap()
                 .conversation;
         assert_eq!(conversation.project_id, None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_exact_project_code_is_proposed_and_conflicting_evidence_is_not() {
+    let f = fixture().await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let other = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO project (id,code,name,status,brand,entity_id,firm_id)
+             SELECT $1,'beta-matter','Beta Matter','open',brand,entity_id,firm_id
+             FROM project WHERE id = $2",
+        )
+        .bind(other)
+        .bind(f.project)
+        .execute(f.pg.pool())
+        .await
+        .unwrap();
+        let case = crate::cases::NewCase {
+            project_id: other,
+            caption: "Synthetic notice",
+            forum: None,
+            jurisdiction: None,
+            docket_number: Some("2:26-cv-01234"),
+            judge: None,
+            posture: "pending",
+        };
+        crate::cases::open_case(&f.db, &case).await.unwrap();
+        for (id, subject, body, expected, reason) in [
+            (
+                "subject",
+                "Re: alpha-matter",
+                "Hello.",
+                Some(f.project),
+                "exact code of one",
+            ),
+            (
+                "tag",
+                "Hello",
+                "PROJECT: beta-matter",
+                Some(other),
+                "exact code of one",
+            ),
+            (
+                "typo",
+                "Hello",
+                "PROJECT: beta-mater",
+                None,
+                "PROJECT tag is not",
+            ),
+            (
+                "both",
+                "alpha-matter, beta-matter",
+                "Hello.",
+                None,
+                "several Project codes",
+            ),
+            (
+                "conflict",
+                "alpha-matter",
+                "Case No. 2:26-cv-01234",
+                None,
+                "name different Projects",
+            ),
+        ] {
+            let address = format!("{id}@example.test");
+            let mut mail = inbound(f.firm, channel::EMAIL, "intake", id, &address);
+            mail.subject = Some(subject);
+            mail.body = body;
+            let message = pg_inbox::ingest_inbound_on(&f.pg, &f.db, &mail)
+                .await
+                .unwrap();
+            crate::inbox_triage::stage_mailbox_review(
+                &f.db,
+                f.firm,
+                message.message_id,
+                Some(&address),
+            )
+            .await
+            .unwrap();
+            let proposal = crate::inbox_triage::find_for_message(&f.db, message.message_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(proposal.suggested_project_id, expected, "{id}");
+            assert!(proposal.rationale.unwrap().contains(reason), "{id}");
+            assert_eq!(
+                proposal.disposition,
+                crate::inbox_triage::TriageDisposition::NeedsHuman
+            );
+        }
     })
     .await;
 }

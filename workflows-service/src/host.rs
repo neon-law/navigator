@@ -297,6 +297,14 @@ async fn run_host(
                 format!("https://{host}")
             }
         });
+    let filing_receipts = crate::filing_receipt::FilingReceipts::new(
+        application_store.clone(),
+        Arc::clone(&email),
+        std::env::var(crate::filing_receipt::FROM_ENV)
+            .ok()
+            .as_deref(),
+        portal_origin.as_deref(),
+    )?;
     let messages_channel = std::env::var("SLACK_MESSAGES_CHANNEL_ID").unwrap_or_default();
     let staging_messages_channel =
         std::env::var("SLACK_STAGING_MESSAGES_CHANNEL_ID").unwrap_or_default();
@@ -755,7 +763,11 @@ async fn run_host(
                     registered_ingress.inbound_triage = Some(crate::dbos_ingress::TriageIngress {
                         token: token.as_str().into(),
                         workflow: crate::inbound_triage::register_dbos(dbos, service.clone())?,
-                        filing: crate::inbound_triage::register_filing_dbos(dbos, service)?,
+                        filing: crate::inbound_triage::register_filing_dbos(
+                            dbos,
+                            service,
+                            filing_receipts.clone(),
+                        )?,
                     });
                 }
                 let review =
@@ -770,8 +782,13 @@ async fn run_host(
                     ))
                 }));
                 if let Some((db, storage, scanner)) = inbox_attachment_dbos {
-                    let workflow =
-                        crate::inbox_attachment_filing::register_dbos(dbos, db, storage, scanner)?;
+                    let workflow = crate::inbox_attachment_filing::register_dbos(
+                        dbos,
+                        db,
+                        storage,
+                        scanner,
+                        filing_receipts.clone(),
+                    )?;
                     launchers.push(Box::new(move |stop| {
                         tokio::spawn(crate::inbox_attachment_filing::schedule(workflow, stop))
                     }));

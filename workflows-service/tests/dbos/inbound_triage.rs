@@ -76,11 +76,18 @@ async fn inbound_triage_preserves_replay_and_confines_classifier_evidence() {
         InboundTriageService::new(application_store.clone(), None),
     )
     .expect("register triage");
+    let mail = workflows::CapturingEmail::new();
+    let receipts = receipts(&application_store, &mail);
     let filing = register_filing_dbos(
         &dbos,
         InboundTriageService::new(application_store.clone(), None),
+        receipts.clone(),
     )
     .expect("register filing");
+    let files = tempfile::tempdir().unwrap();
+    let storage: Arc<dyn cloud::StorageService> =
+        Arc::new(cloud::FsStorage::new(files.path()).await.unwrap());
+    let attachments = register_attachments(&dbos, &application_store, &storage, receipts);
     dbos.launch().await.expect("launch DBOS");
     let router = router_with_dbos_ingress(
         WorkerIngress {
@@ -144,6 +151,15 @@ async fn inbound_triage_preserves_replay_and_confines_classifier_evidence() {
         Some(original)
     );
     assert_approved_filing(&router, &dbos, &filing, &application_store, firm_id).await;
+    assert_receipts(
+        &mail,
+        &attachments,
+        &application_store,
+        &storage,
+        firm_id,
+        &db.url,
+    )
+    .await;
     dbos.shutdown().await;
 
     assert_classifier_evidence_stays_in_the_inbox_audit_row(&db.url, &application_store, firm_id)
@@ -228,24 +244,181 @@ async fn assert_approved_filing(
         .await;
 }
 
+fn receipts(
+    db: &ApplicationStore,
+    mail: &workflows::CapturingEmail,
+) -> Option<workflows_service::filing_receipt::FilingReceipts> {
+    workflows_service::filing_receipt::FilingReceipts::new(
+        db.clone(),
+        Arc::new(mail.clone()),
+        Some("Synthetic Bot <desk@example.test>"),
+        Some("https://portal.example.test"),
+    )
+    .expect("configure receipts")
+}
+
+fn register_attachments(
+    dbos: &dbos::DBOS,
+    db: &ApplicationStore,
+    storage: &Arc<dyn cloud::StorageService>,
+    receipts: Option<workflows_service::filing_receipt::FilingReceipts>,
+) -> workflows_service::inbox_attachment_filing::AttachmentFilingWorkflow {
+    workflows_service::inbox_attachment_filing::register_dbos(
+        dbos,
+        db.clone(),
+        storage.clone(),
+        Arc::new(Scanner(cloud::attachment_scanner::ScanVerdict::Clean)),
+        receipts,
+    )
+    .expect("register attachment filing")
+}
+
+struct Scanner(cloud::attachment_scanner::ScanVerdict);
+
+#[async_trait::async_trait]
+impl cloud::attachment_scanner::AttachmentScanner for Scanner {
+    async fn scan(
+        &self,
+        _: &[u8],
+    ) -> Result<cloud::attachment_scanner::ScanVerdict, cloud::attachment_scanner::ScanError> {
+        Ok(self.0.clone())
+    }
+}
+
+/// The approving lawyer alone hears where the message and its attachment were
+/// filed, once each, in the original thread.
+async fn assert_receipts(
+    mail: &workflows::CapturingEmail,
+    attachments: &workflows_service::inbox_attachment_filing::AttachmentFilingWorkflow,
+    db: &ApplicationStore,
+    storage: &Arc<dyn cloud::StorageService>,
+    firm_id: Uuid,
+    postgres_url: &str,
+) {
+    let sent = mail.captured();
+    assert_eq!(
+        sent.len(),
+        1,
+        "a replay and a refused approval send nothing"
+    );
+    let receipt = &sent[0];
+    assert_eq!(receipt.to, "reviewer@example.test");
+    assert_eq!(receipt.from.as_deref(), Some("desk@example.test"));
+    assert_eq!(receipt.from_name.as_deref(), Some("Synthetic Bot"));
+    assert_eq!(
+        receipt.in_reply_to.as_deref(),
+        Some("<triage-approved-filing@example.test>")
+    );
+    assert!(receipt.auto_submitted);
+    assert!(
+        receipt
+            .body
+            .contains("https://portal.example.test/app/projects/")
+            && receipt.body.ends_with("/communications"),
+        "{}",
+        receipt.body
+    );
+
+    let approved =
+        store::inbox_triage::find_for_message(db, message_of(receipt, postgres_url).await)
+            .await
+            .unwrap()
+            .unwrap();
+    let attachment = store::inbox::ingest_attachment(
+        db,
+        storage,
+        firm_id,
+        None,
+        "receipt.txt",
+        "text/plain",
+        b"synthetic receipt attachment",
+    )
+    .await
+    .unwrap();
+    let asset_id = attachment.asset_id;
+    store::inbox::link_message_assets(db, firm_id, approved.message_id, &[attachment])
+        .await
+        .unwrap();
+    let position = store::inbox::message_assets(db, firm_id, approved.message_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|link| link.asset_id == asset_id)
+        .unwrap()
+        .position;
+    store::inbox_triage::queue_attachment_filing(
+        db,
+        &store::inbox_triage::AttachmentFilingApproval {
+            filing: store::inbox_triage::FilingApproval {
+                triage_id: approved.id,
+                message_id: approved.message_id,
+                project_id: approved.suggested_project_id.unwrap(),
+                approved_by: receipt.person_id.as_deref().unwrap().parse().unwrap(),
+                review_revision: approved.updated_at,
+                assignment_id: None,
+            },
+            attachment_asset_id: asset_id,
+            attachment_position: position,
+            kind: "letter".into(),
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    let job = store::inbox_triage::pending_attachment_filings(1)
+        .await
+        .unwrap()
+        .remove(0);
+    for _ in 0..2 {
+        attachments
+            .run_with(
+                job,
+                dbos::RunOptions {
+                    workflow_id: Some("synthetic-attachment-receipt"),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let (_, document) = store::inbox_triage::filed_attachment(job)
+        .await
+        .unwrap()
+        .expect("the attachment is filed");
+    let sent = mail.captured();
+    assert_eq!(sent.len(), 2);
+    assert!(
+        sent[1].body.ends_with(&format!("/documents/{document}")),
+        "{}",
+        sent[1].body
+    );
+}
+
+/// The message a receipt's `In-Reply-To` names.
+async fn message_of(receipt: &workflows::OutboundEmail, postgres_url: &str) -> Uuid {
+    let id = receipt
+        .in_reply_to
+        .as_deref()
+        .unwrap()
+        .trim_matches(['<', '>']);
+    let pool = sqlx::PgPool::connect(postgres_url).await.unwrap();
+    sqlx::query_scalar("SELECT id FROM message WHERE provider_message_id = $1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+}
+
 async fn assert_attachment_filing_requires_its_exact_approval(
     db: &ApplicationStore,
     firm_id: Uuid,
     filing: store::inbox_triage::FilingApproval,
 ) {
-    use cloud::attachment_scanner::{AttachmentScanner, ScanError, ScanVerdict};
+    use cloud::attachment_scanner::ScanVerdict;
     use store::inbox_triage::AttachmentFilingApproval;
     use workflows_service::inbox_attachment_filing::{
         file_approved_attachment, AttachmentFilingError,
     };
-
-    struct Scanner(ScanVerdict);
-    #[async_trait::async_trait]
-    impl AttachmentScanner for Scanner {
-        async fn scan(&self, _: &[u8]) -> Result<ScanVerdict, ScanError> {
-            Ok(self.0.clone())
-        }
-    }
 
     let directory = tempfile::tempdir().unwrap();
     let storage: Arc<dyn cloud::StorageService> =
@@ -328,7 +501,12 @@ async fn seed_filing_approval(
     use store::inbox_triage::{record, FilingApproval, NewInboxTriage, RULES_ONLY_PROMPT};
     use store::persons::{self, NewPerson, Role};
 
-    let message_id = seed_message(application_store, firm_id, "triage-approved-filing").await;
+    let message_id = seed_message(
+        application_store,
+        firm_id,
+        "triage-approved-filing@example.test",
+    )
+    .await;
     let project = store::test_support::seed_project_on_firm(
         application_store,
         Some(firm_id),

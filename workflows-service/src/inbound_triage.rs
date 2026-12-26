@@ -439,12 +439,14 @@ pub fn filing_workflow_id(approval: &store::inbox_triage::FilingApproval) -> Str
 pub fn register_filing_dbos(
     dbos: &dbos::DBOS,
     service: InboundTriageService,
+    receipts: Option<crate::filing_receipt::FilingReceipts>,
 ) -> dbos::Result<FilingWorkflow> {
     let application_store = service.application_store;
     dbos.register_workflow(
         "FileInboxMessage",
         move |approval: store::inbox_triage::FilingApproval| {
             let application_store = application_store.clone();
+            let receipts = receipts.clone();
             async move {
                 let filed = dbos::step_with(
                     "file-approved-message",
@@ -469,7 +471,18 @@ pub fn register_filing_dbos(
                     },
                 )
                 .await?;
-                filed.ok_or(dbos::Error::Application(FilingError::ApprovalExpired))
+                let filed = filed.ok_or(dbos::Error::Application(FilingError::ApprovalExpired))?;
+                // Filings already recorded without a receipt replay as they ran.
+                if dbos::patch::<FilingError>("inbox-filing-receipt").await? {
+                    dbos::step("send-filing-receipt", || async {
+                        if let Some(receipts) = &receipts {
+                            receipts.send(&approval, None).await;
+                        }
+                        Ok(())
+                    })
+                    .await?;
+                }
+                Ok(filed)
             }
         },
     )
