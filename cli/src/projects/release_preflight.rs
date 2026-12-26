@@ -2,7 +2,7 @@
 use super::{
     document_check,
     lifecycle::{git, git_text},
-    manifest, push,
+    manifest, push, repository,
 };
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -48,6 +48,21 @@ pub(super) fn check_snapshot_links(root: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+pub(super) fn require_regular_snapshot(root: &Path) -> Result<()> {
+    check_snapshot_links(root)?;
+    // A valid link can still redirect a repair into some other tracked path.
+    ensure!(
+        !walkdir::WalkDir::new(root)
+            .into_iter()
+            .filter_entry(|entry| entry.file_name() != ".git")
+            .any(|entry| entry.is_ok_and(|entry| entry.file_type().is_symlink())),
+        "release preparation requires regular repository files"
+    );
+    Ok(())
+}
+
+const PLAN_PREFIX: &str = "navigator repository preview planned changes: ";
 
 fn simulate_repairs(root: &Path) -> Result<BTreeSet<String>> {
     let simulated = crate::commands::run_repository_gate(root, false, false);
@@ -115,7 +130,11 @@ pub(crate) async fn inspect(sha: &str, repair: bool, repository_preview: bool) -
     checkout(Path::new("."), sha, root)?;
     std::env::set_current_dir(root)?;
     let root = Path::new(".");
-    check_snapshot_links(root)?;
+    if repository_preview {
+        require_regular_snapshot(root)?;
+    } else {
+        check_snapshot_links(root)?;
+    }
     let manifest = manifest::read(root).context("revision needs a Project manifest")?;
     ensure!(manifest.project.is_some(), "revision needs a Project code");
     let pin = manifest.version.context("revision needs a release pin")?;
@@ -124,7 +143,14 @@ pub(crate) async fn inspect(sha: &str, repair: bool, repository_preview: bool) -
         "run preflight with the Project's pinned Navigator release {pin}"
     );
 
-    if !repair {
+    if repository_preview {
+        let planned_changes = repository::repair_skills(root)?;
+        // The CI-mode gate reads tracked paths. Stage new generated files in
+        // the snapshot's private index so its layout matches a release topic.
+        git_text(root, &["add", "-A"])?;
+        println!("{PLAN_PREFIX}{}", json!(planned_changes));
+    }
+    if !repair || repository_preview {
         return Ok(crate::commands::run_repository_gate(root, true, false));
     }
     let live = document_check::publish_preflight(root).await;
@@ -145,7 +171,7 @@ pub(crate) async fn inspect(sha: &str, repair: bool, repository_preview: bool) -
     Ok(ExitCode::SUCCESS)
 }
 
-/// Apply the installed release's offline rules to the current authoritative tree.
+/// Check the authoritative tree after previewing the installed release's generated files.
 /// A release proposal still needs its own pinned gate at its signed revision.
 pub(super) fn repository_preview(repo: &Path, revision: &str) -> Result<Value> {
     repository_preview_with(&std::env::current_exe()?, repo, revision)
@@ -167,10 +193,19 @@ fn repository_preview_with(executable: &Path, repo: &Path, revision: &str) -> Re
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    let diagnostics: BTreeSet<_> = logs.lines().collect();
+    let planned_changes: Vec<String> = logs
+        .lines()
+        .find_map(|line| line.strip_prefix(PLAN_PREFIX))
+        .map(serde_json::from_str)
+        .transpose()?
+        .unwrap_or_default();
+    let diagnostics: BTreeSet<_> = logs
+        .lines()
+        .filter(|line| !line.starts_with(PLAN_PREFIX))
+        .collect();
     Ok(json!({
         "status":status,"revision":revision,"rules_release":crate::cli_version(),
-        "diagnostics":diagnostics
+        "diagnostics":diagnostics,"planned_changes":planned_changes
     }))
 }
 
@@ -387,7 +422,7 @@ mod tests {
         std::fs::write(
             &worker,
             format!(
-                "#!/bin/sh\n[ \"$*\" = 'release inspect-tree --revision {revision} --repository-preview' ] || exit 2\necho 'Draft metadata is incomplete' >&2\nexit 1\n"
+                "#!/bin/sh\n[ \"$*\" = 'release inspect-tree --revision {revision} --repository-preview' ] || exit 2\necho 'navigator repository preview planned changes: [\"AGENTS.md\"]'\necho 'Draft metadata is incomplete' >&2\nexit 1\n"
             ),
         )
         .unwrap();
@@ -396,6 +431,7 @@ mod tests {
         assert_eq!(report["revision"], revision);
         assert_eq!(report["rules_release"], crate::cli_version());
         assert_eq!(report["status"], "failed");
+        assert_eq!(report["planned_changes"], serde_json::json!(["AGENTS.md"]));
         assert!(super::repository_preview(&repo.path().join("missing"), &revision).is_err());
         assert_eq!(
             report["diagnostics"],

@@ -342,6 +342,31 @@ impl ForgejoForge {
             .map(|reference| reference.object.sha))
     }
 
+    pub(super) async fn merged_review_for_commit(
+        &self,
+        base: &str,
+        commit: &str,
+    ) -> Result<ReviewRef> {
+        let pull: Pull = self.get(&format!("commits/{commit}/pull")).await?;
+        ensure!(
+            pull.merged
+                && pull.merge_commit_sha.as_deref() == Some(commit)
+                && pull.base.name == base
+                && pull
+                    .base
+                    .repo
+                    .as_ref()
+                    .is_some_and(|repo| repo.full_name == self.repository)
+                && pull
+                    .head
+                    .repo
+                    .as_ref()
+                    .is_some_and(|repo| repo.full_name == self.repository),
+            "Forgejo did not return a same-repository review that merged the staging commit"
+        );
+        pull.review(false).map(|(review, _)| review)
+    }
+
     async fn pull(&self, review: &ReviewRef) -> Result<Pull> {
         let pull: Pull = self.get(&format!("pulls/{}", review.number)).await?;
         ensure!(

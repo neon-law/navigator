@@ -1469,16 +1469,7 @@ pub(super) async fn prepare(
     if let Ok(origin) = git_text(dir, &["remote", "get-url", "origin"]) {
         git_text(root, &["remote", "set-url", "origin", &origin])?;
     }
-    release_preflight::check_snapshot_links(root)?;
-    // A symlink pointing into the snapshot could still redirect an edit to
-    // an unrelated tracked path. Release preparation does not follow links.
-    ensure!(
-        !walkdir::WalkDir::new(root)
-            .into_iter()
-            .filter_entry(|entry| entry.file_name() != ".git")
-            .any(|entry| entry.is_ok_and(|entry| entry.file_type().is_symlink())),
-        "release preparation requires regular repository files"
-    );
+    release_preflight::require_regular_snapshot(root)?;
     let head = prepare_commit(dir, root, tag).await?;
     verify_prepared(root, &head, progress.upstream.preflight).await?;
     fetch(dir, root_text, "HEAD").await?;
@@ -3711,12 +3702,29 @@ pub(super) mod tests {
         }
         let tag = "26.12.3";
         let topic = format!("release/{tag}");
+        let direct = "update-navigator";
         let project = pinned(tag).await;
-        let head = git_text(&project.root, &["rev-parse", &topic])?;
-        project.forge.land(&topic, "Release");
+        git_text(&project.forge.bare, &["branch", direct, &topic])?;
+        let merge = project.forge.land(direct, "Release");
+        let head = git_text(&project.forge.bare, &["rev-parse", direct])?;
+        let retained = ["update-ref", "refs/pull/1/head", &head];
+        git_text(&project.forge.bare, &retained)?;
+        project
+            .forge
+            .answer(
+                &format!("/commits/{merge}/pull"),
+                200,
+                json!({
+                    "number":1, "title":"Release", "head":{"sha":head,"ref":direct,
+                        "repo":{"full_name":"firm/matter"}},
+                    "base":{"sha":merge,"ref":"main","repo":{"full_name":"firm/matter"}},
+                    "html_url":format!("{}/firm/matter/pulls/1", project.forge.server.uri()),
+                    "draft":false,"merged":true,"merge_commit_sha":merge,"mergeable":false
+                }),
+            )
+            .await;
         git_text(&project.root, &["branch", "-D", &topic])?;
         git_text(&project.forge.bare, &["branch", "-D", &topic])?;
-        git_text(&project.root, &["update-ref", &prepared_ref(tag), &head])?;
         let mut fleet = bare_fleet(project.root.parent().unwrap());
         fleet.staging.clone_from(&project.root);
         let home = tempfile::tempdir()?;
