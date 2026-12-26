@@ -796,13 +796,15 @@ test_client_denied_admin_project_person_avatar_clear if {
 	not authz.allow with input as {"path": ["app", "admin", "projects", "matter", "people", "person", "avatar", "clear"], "method": "POST", "session": client_session}
 }
 
-# ---------- /app/api/testimonials/{id}/publish|unpublish (lawyer-tier door) ----------
+# ---------- /app/api/testimonials/{id}/publish|unpublish ----------
 
-test_lawyer_tier_can_publish_or_unpublish_a_testimonial if {
-	authz.allow with input as {"path": ["app", "api", "testimonials", "t1", "publish"], "method": "POST", "session": lawyer_session}
-	authz.allow with input as {"path": ["app", "api", "testimonials", "t1", "unpublish"], "method": "POST", "session": lawyer_session}
+test_admin_tier_is_required_to_publish_or_unpublish_a_testimonial if {
+	not authz.allow with input as {"path": ["app", "api", "testimonials", "t1", "publish"], "method": "POST", "session": lawyer_session}
+	not authz.allow with input as {"path": ["app", "api", "testimonials", "t1", "unpublish"], "method": "POST", "session": lawyer_session}
 	authz.allow with input as {"path": ["app", "api", "testimonials", "t1", "publish"], "method": "POST", "session": admin_session}
+	authz.allow with input as {"path": ["app", "api", "testimonials", "t1", "unpublish"], "method": "POST", "session": admin_session}
 	authz.allow with input as {"path": ["app", "api", "testimonials", "t1", "publish"], "method": "POST", "session": owner_session}
+	authz.allow with input as {"path": ["app", "api", "testimonials", "t1", "unpublish"], "method": "POST", "session": owner_session}
 }
 
 test_client_denied_publishing_a_testimonial if {
@@ -812,6 +814,7 @@ test_client_denied_publishing_a_testimonial if {
 
 test_clerk_denied_publishing_a_testimonial if {
 	not authz.allow with input as {"path": ["app", "api", "testimonials", "t1", "publish"], "method": "POST", "session": clerk_session}
+	not authz.allow with input as {"path": ["app", "api", "testimonials", "t1", "unpublish"], "method": "POST", "session": clerk_session}
 }
 
 test_anonymous_denied_publishing_a_testimonial if {

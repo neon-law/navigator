@@ -1422,9 +1422,8 @@ async fn admin_project_testimonial_unpublish(
     }
 }
 
-/// Publish or unpublish through the same store functions the API door uses, so
-/// the lawyer-tier and firm-side participation checks are not restated here.
-/// The CSRF layer on [`routes`] has already consumed the session token.
+/// The API and browser share the store's Admin-tier and Project participation
+/// checks. The CSRF layer on [`routes`] has already consumed the session token.
 async fn set_testimonial_publication(
     application_store: &store::application_store::ApplicationStore,
     session: &SessionData,

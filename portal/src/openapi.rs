@@ -3819,7 +3819,7 @@ fn canonical_document(base: &str) -> Value {
         "/app/api/testimonials/{id}/publish": {
           "post": {
             "summary": "Publish a consented testimonial",
-            "description": "Lawyer/admin approval sets `published_at`; the testimonial must already carry client consent and the approver must participate on the project's firm side.",
+            "description": "An Admin or Owner who participates on the Project’s firm side may approve a testimonial with current public consent. A client edit requires a fresh approval.",
             "parameters": [
               { "name": "id", "in": "path", "required": true,
                 "schema": { "type": "string", "format": "uuid" } }
@@ -3829,6 +3829,9 @@ fn canonical_document(base: &str) -> Value {
                 "schema": { "$ref": "#/components/schemas/Testimonial" }
               } } },
               "401": { "description": "No authenticated session", "content": { "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiError" }
+              } } },
+              "403": { "description": "Admin or Owner required", "content": { "application/json": {
                 "schema": { "$ref": "#/components/schemas/ApiError" }
               } } },
               "404": { "description": "No testimonial in scope", "content": { "application/json": {
@@ -3843,7 +3846,7 @@ fn canonical_document(base: &str) -> Value {
         "/app/api/testimonials/{id}/unpublish": {
           "post": {
             "summary": "Unpublish a testimonial",
-            "description": "Lawyer/admin approval removes `published_at` and therefore website visibility while preserving the client's consent record.",
+            "description": "An Admin or Owner who participates on the Project’s firm side may remove a testimonial from the public website while preserving the client’s consent record.",
             "parameters": [
               { "name": "id", "in": "path", "required": true,
                 "schema": { "type": "string", "format": "uuid" } }
@@ -3853,6 +3856,9 @@ fn canonical_document(base: &str) -> Value {
                 "schema": { "$ref": "#/components/schemas/Testimonial" }
               } } },
               "401": { "description": "No authenticated session", "content": { "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiError" }
+              } } },
+              "403": { "description": "Admin or Owner required", "content": { "application/json": {
                 "schema": { "$ref": "#/components/schemas/ApiError" }
               } } },
               "404": { "description": "No testimonial in scope", "content": { "application/json": {
