@@ -88,13 +88,13 @@ if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
       containerd.io \
       docker-buildx-plugin \
       docker-compose-plugin
-  fi
-  sudo mkdir -p /etc/docker
-  sudo tee /etc/docker/daemon.json >/dev/null <<'EOF'
+    sudo mkdir -p /etc/docker
+    sudo tee /etc/docker/daemon.json >/dev/null <<'EOF'
 {
   "storage-driver": "fuse-overlayfs"
 }
 EOF
+  fi
   sudo groupadd -f docker
   sudo usermod -aG docker ubuntu
 else
@@ -155,7 +155,12 @@ with tarfile.open(tools / 'dx.tar.gz', 'r:gz') as archive:
         binary.write(archive.extractfile(members[0]).read())
 (tools / 'dx').chmod(0o700)
 PYTHON
-  sudo install -m 0755 "$tools/dx" /usr/local/bin/dx
+  # The prebuilt binary links glibc 2.39; older images (Ubuntu 22.04) build it.
+  if "$tools/dx" --version >/dev/null 2>&1; then
+    sudo install -m 0755 "$tools/dx" /usr/local/bin/dx
+  else
+    cargo install dioxus-cli --version 0.7.10 --locked
+  fi
   rm -rf "$tools"
 fi
 dx --version
