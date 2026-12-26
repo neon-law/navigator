@@ -237,26 +237,34 @@ async fn seed_synthetic_firm(world: &mut MailPlanWorld) {
 
     let mut clients = HashMap::new();
     for (key, name, email) in [
-        ("ready", "Ada Ready", format!("ada-{tag}@client.test")),
+        (
+            "ready",
+            "Synthetic ready client",
+            format!("ada-{tag}@client.test"),
+        ),
         (
             "placeholder",
-            "Pat Placeholder",
+            "Synthetic placeholder client",
             format!("pat-{tag}@example.com"),
         ),
         (
             "no-letter",
-            "Noel NoLetter",
+            "Synthetic unsigned client",
             format!("noel-{tag}@client.test"),
         ),
-        ("multi", "Morgan Multi", format!("morgan-{tag}@client.test")),
+        (
+            "multi",
+            "Synthetic repeat client",
+            format!("morgan-{tag}@client.test"),
+        ),
         (
             "closed-pitch",
-            "Casey Pitch",
+            "Synthetic pitch client",
             format!("casey-{tag}@client.test"),
         ),
         (
             "do-not-email",
-            "Dana Safety",
+            "Synthetic held client",
             format!("dana-{tag}@client.test"),
         ),
     ] {
@@ -546,7 +554,7 @@ async fn check_ready_row(world: &mut MailPlanWorld) {
     assert!(row
         .recipient
         .as_ref()
-        .is_some_and(|r| r.name == "Ada Ready" && r.email.ends_with("@client.test")));
+        .is_some_and(|r| r.name == "Synthetic ready client" && r.email.ends_with("@client.test")));
     assert_eq!(row.brand_cc.as_deref(), Some("contact@neonlaw.com"));
     assert_eq!(
         row.portal_link.as_deref(),
