@@ -85,10 +85,6 @@ impl Fixture {
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         )
     }
-
-    fn log_uri(&self, project_id: Uuid, query: &str) -> String {
-        format!("/app/api/projects/{project_id}/working-log{query}")
-    }
 }
 
 async fn make_person(db: &ApplicationStore, label: &str, role: Role) -> Uuid {
@@ -119,6 +115,10 @@ async fn add_lawyer(db: &ApplicationStore, person: Uuid, firm: Uuid) {
     .unwrap();
 }
 
+fn log_uri(project_id: Uuid, query: &str) -> String {
+    format!("/app/api/projects/{project_id}/working-log{query}")
+}
+
 fn session(person: Option<Uuid>, role: Role) -> SessionData {
     let mut session = SessionData::fresh("synthetic-working-log", role);
     session.person_id = person;
@@ -127,6 +127,7 @@ fn session(person: Option<Uuid>, role: Role) -> SessionData {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn working_log_is_firm_internal_privileged_newest_first_and_append_only() {
     with_required_postgres(async {
         let f = Fixture::new().await;
@@ -145,7 +146,7 @@ async fn working_log_is_firm_internal_privileged_newest_first_and_append_only() 
 
         // Unauthenticated requests are rejected.
         assert_eq!(
-            f.send(Method::GET, f.log_uri(f.project.id, ""), None, None)
+            f.send(Method::GET, log_uri(f.project.id, ""), None, None)
                 .await
                 .0,
             StatusCode::UNAUTHORIZED
@@ -153,7 +154,7 @@ async fn working_log_is_firm_internal_privileged_newest_first_and_append_only() 
         assert_eq!(
             f.send(
                 Method::POST,
-                f.log_uri(f.project.id, ""),
+                log_uri(f.project.id, ""),
                 None,
                 Some(json!({ "body": "unauthenticated" })),
             )
@@ -197,13 +198,13 @@ async fn working_log_is_firm_internal_privileged_newest_first_and_append_only() 
             ("ci", ci, StatusCode::FORBIDDEN, StatusCode::FORBIDDEN),
         ] {
             let (get_status, get_body) = f
-                .send(Method::GET, f.log_uri(f.project.id, ""), Some(&actor), None)
+                .send(Method::GET, log_uri(f.project.id, ""), Some(&actor), None)
                 .await;
             assert_eq!(get_status, expected_get, "{label} GET: {get_body}");
             let (post_status, post_body) = f
                 .send(
                     Method::POST,
-                    f.log_uri(f.project.id, ""),
+                    log_uri(f.project.id, ""),
                     Some(&actor),
                     Some(json!({ "body": "privileged session log" })),
                 )
@@ -215,12 +216,7 @@ async fn working_log_is_firm_internal_privileged_newest_first_and_append_only() 
 
         // Empty at start; invalid inputs return 400.
         let (status, body) = f
-            .send(
-                Method::GET,
-                f.log_uri(f.project.id, ""),
-                Some(&lawyer),
-                None,
-            )
+            .send(Method::GET, log_uri(f.project.id, ""), Some(&lawyer), None)
             .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, json!([]));
@@ -228,7 +224,7 @@ async fn working_log_is_firm_internal_privileged_newest_first_and_append_only() 
         let (status, _) = f
             .send(
                 Method::POST,
-                f.log_uri(f.project.id, ""),
+                log_uri(f.project.id, ""),
                 Some(&lawyer),
                 Some(json!({ "body": "   " })),
             )
@@ -238,7 +234,7 @@ async fn working_log_is_firm_internal_privileged_newest_first_and_append_only() 
         let (status, _) = f
             .send(
                 Method::GET,
-                f.log_uri(f.project.id, "?last=0"),
+                log_uri(f.project.id, "?last=0"),
                 Some(&lawyer),
                 None,
             )
@@ -249,7 +245,7 @@ async fn working_log_is_firm_internal_privileged_newest_first_and_append_only() 
         let (status, first) = f
             .send(
                 Method::POST,
-                f.log_uri(f.project.id, ""),
+                log_uri(f.project.id, ""),
                 Some(&lawyer),
                 Some(json!({ "body": "Session 1: reviewed discovery timeline." })),
             )
@@ -262,7 +258,7 @@ async fn working_log_is_firm_internal_privileged_newest_first_and_append_only() 
         let (status, _) = f
             .send(
                 Method::POST,
-                f.log_uri(f.other_project.id, ""),
+                log_uri(f.other_project.id, ""),
                 Some(&lawyer),
                 Some(json!({ "body": "Other Project entry must stay isolated." })),
             )
@@ -272,7 +268,7 @@ async fn working_log_is_firm_internal_privileged_newest_first_and_append_only() 
         let (status, second) = f
             .send(
                 Method::POST,
-                f.log_uri(f.project.id, ""),
+                log_uri(f.project.id, ""),
                 Some(&lawyer),
                 Some(json!({ "body": "Session 2: lawyer approved filing strategy." })),
             )
@@ -282,12 +278,7 @@ async fn working_log_is_firm_internal_privileged_newest_first_and_append_only() 
 
         // Reads return newest first and honor `?last=N`.
         let (status, all_val) = f
-            .send(
-                Method::GET,
-                f.log_uri(f.project.id, ""),
-                Some(&lawyer),
-                None,
-            )
+            .send(Method::GET, log_uri(f.project.id, ""), Some(&lawyer), None)
             .await;
         assert_eq!(status, StatusCode::OK);
         let all = all_val.as_array().unwrap();
@@ -298,7 +289,7 @@ async fn working_log_is_firm_internal_privileged_newest_first_and_append_only() 
         let (status, top_val) = f
             .send(
                 Method::GET,
-                f.log_uri(f.project.id, "?last=1"),
+                log_uri(f.project.id, "?last=1"),
                 Some(&lawyer),
                 None,
             )
@@ -310,16 +301,16 @@ async fn working_log_is_firm_internal_privileged_newest_first_and_append_only() 
 
         // No edit or delete path exists on the API.
         for (method, uri) in [
-            (Method::PUT, f.log_uri(f.project.id, "")),
-            (Method::PATCH, f.log_uri(f.project.id, "")),
-            (Method::DELETE, f.log_uri(f.project.id, "")),
+            (Method::PUT, log_uri(f.project.id, "")),
+            (Method::PATCH, log_uri(f.project.id, "")),
+            (Method::DELETE, log_uri(f.project.id, "")),
             (
                 Method::PATCH,
-                f.log_uri(f.project.id, &format!("/{first_id}")),
+                log_uri(f.project.id, &format!("/{first_id}")),
             ),
             (
                 Method::DELETE,
-                f.log_uri(f.project.id, &format!("/{first_id}")),
+                log_uri(f.project.id, &format!("/{first_id}")),
             ),
         ] {
             let (status, _) = f.send(method, uri, Some(&lawyer), None).await;
