@@ -1,6 +1,7 @@
 //! The Mac app’s local workspace and Project sync state.
 
 pub mod files;
+pub mod markdown;
 
 use std::collections::{BTreeMap, VecDeque};
 

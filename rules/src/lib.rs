@@ -578,23 +578,19 @@ impl Rule for S101LineLength {
         // folded scalars (`description: >`), which `frontmatter::field`
         // collapses back to the same single-string value.
         let mut violations = Vec::new();
-        let mut in_fence = false;
-        for (idx, line) in file.contents.lines().enumerate() {
-            let trimmed = line.trim_start();
-            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-                in_fence = !in_fence;
-                continue;
-            }
-            if in_fence {
-                continue;
-            }
+        let lines = file
+            .contents
+            .lines()
+            .enumerate()
+            .map(|(i, line)| (i + 1, line));
+        for (line_no, line) in frontmatter::unfenced_lines(lines) {
             let count = line.chars().count();
             if count > max {
                 violations.push(Violation {
                     code: Self::CODE,
                     path: file.path.clone(),
-                    line: idx + 1,
-                    range: line_byte_range(&file.contents, idx + 1),
+                    line: line_no,
+                    range: line_byte_range(&file.contents, line_no),
                     message: format!("Line is {count} characters (max {max})"),
                 });
             }

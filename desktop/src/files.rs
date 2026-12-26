@@ -10,6 +10,8 @@ use std::sync::Arc;
 use rustix::fd::OwnedFd;
 use rustix::fs::{self, Dir, FileType, Mode, OFlags};
 
+use crate::markdown::Markdown;
+
 const PREVIEW_LIMIT: u64 = 256 * 1024;
 const PDF_SIGNATURE: &[u8] = b"%PDF-";
 const MEDIA_HEADER_LIMIT: u64 = 1024;
@@ -77,6 +79,7 @@ pub struct Entry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Preview {
     Text(String),
+    Markdown(Markdown),
     Media(MediaKind),
 }
 
@@ -280,9 +283,16 @@ impl Workspace {
         if bytes.contains(&0) {
             return Err(invalid_data("This file is not plain text"));
         }
-        String::from_utf8(bytes)
-            .map(Preview::Text)
-            .map_err(|_| invalid_data("This file is not UTF-8 text"))
+        let source =
+            String::from_utf8(bytes).map_err(|_| invalid_data("This file is not UTF-8 text"))?;
+        let markdown = path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
+        });
+        Ok(if markdown {
+            Preview::Markdown(Markdown::new(path, source))
+        } else {
+            Preview::Text(source)
+        })
     }
 
     /// Open a PDF or video from the Files view, positioned at its start.
@@ -355,7 +365,11 @@ mod tests {
         assert_eq!(names("sample/documents/visible/nested"), ["example.txt"]);
         assert_eq!(
             workspace.preview(Path::new("sample/README.md")).unwrap(),
-            Preview::Text("Hello\n".into())
+            Preview::Markdown(Markdown {
+                body: "Hello\n".into(),
+                frontmatter: Vec::new(),
+                diagnostics: Vec::new(),
+            })
         );
 
         for path in [

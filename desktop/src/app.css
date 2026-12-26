@@ -104,6 +104,42 @@ button.tree-row {
     text-align: right;
     user-select: none;
 }
+.frontmatter-strip {
+    display: flex;
+    flex: none;
+    gap: 6px;
+    overflow-x: auto;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--line);
+}
+.frontmatter-strip button {
+    flex: none;
+    max-width: min(100%, 24rem);
+    padding: 4px 10px;
+    border: 1px solid var(--line);
+    color: inherit;
+    background: var(--surface);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.frontmatter-strip button:hover,
+.frontmatter-strip button[aria-expanded="true"] { background: var(--selected); }
+#frontmatter-value {
+    flex: none;
+    max-height: 25vh;
+    overflow: auto;
+    margin: 0;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+    font: 13px/1.6 ui-monospace, Menlo, monospace;
+}
+.markdown-diagnostics { flex: none; border-bottom: 1px solid var(--line); }
+.markdown-diagnostics summary { padding: 6px 16px; cursor: pointer; color: var(--quiet); }
+.markdown-diagnostics ul { max-height: 25vh; overflow: auto; padding: 0 16px; }
+.markdown-diagnostics li { display: grid; grid-template-columns: 1fr; gap: 2px; overflow-wrap: anywhere; }
+.markdown-source { flex: 1; min-height: 0; }
 .media-preview { flex: 1; width: 100%; min-height: 0; border: 0; }
 .panel-message { padding: 24px; color: var(--quiet); }
 .panel-message h2 { margin: 0 0 6px; color: var(--foreground); font-size: 17px; }
