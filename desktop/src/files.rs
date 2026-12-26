@@ -41,6 +41,14 @@ fn includes_file_path(path: &Path, directory: bool) -> bool {
             child != Some(Component::Normal(OsStr::new("mail"))) && (directory || child.is_some())
         }
         Some("drafts") => directory || child.is_some(),
+        // The tree leaves mail out; a link can open an attachment filed from it.
+        Some("mail") => {
+            !directory
+                && child.is_some()
+                && !path
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("eml"))
+        }
         _ => false,
     }
 }
@@ -365,7 +373,13 @@ impl Workspace {
     }
 
     pub fn preview(&self, path: &Path) -> io::Result<Preview> {
-        let mut file = self.file(path)?;
+        let mut file = self.file(path).map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => io::Error::new(
+                error.kind(),
+                "This file is not on this Mac. Open Sync, choose Sync now, then Refresh.",
+            ),
+            _ => error,
+        })?;
         let mut bytes = media_header(&mut file)?;
         if let Some(kind) = MediaKind::detect(path, &bytes) {
             return Ok(Preview::Media(kind));
@@ -433,6 +447,7 @@ mod tests {
             ("documents/visible/nested/example.txt", "A nested file"),
             ("drafts/letter.md", "A draft"),
             ("mail/message.eml", "A saved message"),
+            ("mail/attachment.txt", "An attachment"),
             ("documents/mail/older.eml", "An older saved message"),
             ("notes/notes.txt", "A note"),
             ("navigator.yaml", "project: sample"),
@@ -471,6 +486,13 @@ mod tests {
                 frontmatter: Vec::new(),
                 diagnostics: Vec::new(),
             })
+        );
+
+        assert_eq!(
+            workspace
+                .preview(Path::new("sample/mail/attachment.txt"))
+                .unwrap(),
+            Preview::Text("An attachment".into())
         );
 
         for path in [
@@ -625,6 +647,17 @@ mod tests {
         ] {
             assert!(projects.markdown(Path::new(path)).is_err(), "{path}");
         }
+    }
+
+    #[test]
+    fn a_file_that_is_not_synced_says_how_to_get_it() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("sample/documents")).unwrap();
+        let workspace = Workspace::open(root.path(), View::Projects).unwrap();
+        let error = workspace
+            .preview(Path::new("sample/documents/absent.pdf"))
+            .unwrap_err();
+        assert!(error.to_string().contains("Sync now"), "{error}");
     }
 
     #[test]

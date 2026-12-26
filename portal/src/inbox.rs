@@ -162,18 +162,13 @@ pub(crate) async fn ingest_shared_mailbox(
     )
     .await
     .map_err(|error| error.to_string())?;
-    // Mail that reaches nobody outside the Firm names no client to match.
-    if counterparty.eq_ignore_ascii_case(&mailbox.address) {
-        return Ok(());
-    }
-    store::inbox_triage::stage_mailbox_review(
-        db,
-        mailbox.firm_id,
-        ingested.message_id,
-        &counterparty,
-    )
-    .await
-    .map_err(|error| error.to_string())
+    // Mail that reaches nobody outside the Firm names no client to match, so
+    // only an exact Project code brings it to review.
+    let outside = Some(counterparty.as_str())
+        .filter(|address| !address.eq_ignore_ascii_case(&mailbox.address));
+    store::inbox_triage::stage_mailbox_review(db, mailbox.firm_id, ingested.message_id, outside)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// Ingest a parsed inbound email's clean attachments as content-addressed

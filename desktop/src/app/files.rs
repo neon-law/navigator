@@ -26,7 +26,11 @@ pub(super) struct Refreshed {
 
 /// One pane over the Navigator Folder. The Library reloads after each `refreshed` sync.
 #[component]
-pub(super) fn Browse(view: View, refreshed: ReadSignal<Refreshed>) -> Element {
+pub(super) fn Browse(
+    view: View,
+    refreshed: ReadSignal<Refreshed>,
+    selected: Signal<Option<PathBuf>>,
+) -> Element {
     let root = use_hook(workspace_root);
     let label = root
         .as_ref()
@@ -46,7 +50,7 @@ pub(super) fn Browse(view: View, refreshed: ReadSignal<Refreshed>) -> Element {
 
     rsx! {
         match &*workspace.read() {
-            Some(Ok((opened, media))) => rsx! { Browser { workspace: opened.clone(), view, refreshed, media: media.clone(), label } },
+            Some(Ok((opened, media))) => rsx! { Browser { workspace: opened.clone(), view, refreshed, media: media.clone(), label, selected } },
             Some(Err(error)) => rsx! {
                 div { class: "panel-message", role: "status",
                     h2 { "Workspace unavailable" }
@@ -68,8 +72,8 @@ fn Browser(
     refreshed: ReadSignal<Refreshed>,
     media: Result<MediaSource, String>,
     label: Option<String>,
+    selected: Signal<Option<PathBuf>>,
 ) -> Element {
-    let selected = use_signal(|| None::<PathBuf>);
     let mut refresh = use_signal(|| 0_u64);
     use_context_provider(|| workspace);
     let _ = use_context_provider(|| media);
@@ -446,6 +450,7 @@ mod tests {
     #[component]
     fn Pane(workspace: Workspace, missing: Vec<String>) -> Element {
         let refreshed = use_signal(|| Refreshed { count: 1, missing });
+        let selected = use_signal(|| None::<PathBuf>);
         rsx! {
             Browser {
                 workspace,
@@ -453,6 +458,7 @@ mod tests {
                 refreshed,
                 media: Err::<MediaSource, _>("No media here".to_owned()),
                 label: None,
+                selected,
             }
         }
     }

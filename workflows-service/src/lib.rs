@@ -23,6 +23,7 @@ pub(crate) mod deadline_slack_action;
 pub mod document_index;
 pub mod email_config;
 pub mod email_summary;
+pub mod filing_receipt;
 pub mod finance_aggregate;
 pub mod firm_slack;
 pub mod general_nag;

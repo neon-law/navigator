@@ -148,8 +148,32 @@ async fn load_page_data() -> Result<Option<Page>, ServerFnError> {
     Ok(page)
 }
 
+#[server]
+async fn load_csrf() -> Result<String, ServerFnError> {
+    Ok(crate::inbox::csrf_token().await)
+}
+
+/// How current the matter calendars are, and a way to read them again now.
+fn calendar_sync(board: &Board, csrf: &str) -> Element {
+    rsx! {
+        form { class: "small muted", method: "post", action: model::hearing_coverage::SYNC_PATH, style: "margin-bottom:12px",
+            input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+            "Google Calendar last synced at: "
+            b { "{board.synced_label()}" }
+            " "
+            button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Sync now" }
+        }
+    }
+}
+
 #[component]
 pub fn HearingBoard() -> Element {
+    let csrf = use_server_future(load_csrf)?;
+    let csrf = csrf.read();
+    let csrf = csrf
+        .as_ref()
+        .and_then(|token| token.as_ref().ok())
+        .map_or("", String::as_str);
     let data = use_server_future(load_board)?;
     let data = data.read();
     rsx! {
@@ -163,7 +187,7 @@ pub fn HearingBoard() -> Element {
                 }
             }
             match data.as_ref() {
-                Some(Ok(board)) => board_body(board),
+                Some(Ok(board)) => rsx! { {calendar_sync(board, csrf)} {board_body(board)} },
                 _ => rsx! { p { role: "alert", "Court dates could not be loaded." } },
             }
         }
@@ -343,7 +367,7 @@ fn board_body(board: &Board) -> Element {
         {board_filters(board)}
         if !board.unreadable_calendars.is_empty() {
             div { class: "callout warn", role: "status", style: "margin-bottom:12px",
-                "Some matter calendars could not be read, so court dates recorded only in Google Calendar may be missing: {board.unreadable_calendars.join(\", \")}."
+                "Some matter calendars have not synced in the last two hours, so court dates recorded only in Google Calendar may be missing or out of date: {board.unreadable_calendars.join(\", \")}."
             }
         }
         div { class: "card table-wrap",
@@ -762,7 +786,14 @@ mod tests {
             lawyers: vec![(lawyer, "Synthetic Lawyer".into())],
             states: vec!["NV".into()],
             unreadable_calendars: vec!["sample-estate".into()],
+            calendars_synced_at: Some("2030-05-01T16:05:00Z".parse().unwrap()),
         };
+        let synced = dioxus_ssr::render_element(calendar_sync(&board, "local-form-proof"));
+        for shown in ["9:05 AM PT, May 1, 2030", ">Sync now<", "local-form-proof"] {
+            assert!(synced.contains(shown), "{shown}: {synced}");
+        }
+        let never = dioxus_ssr::render_element(calendar_sync(&Board::default(), ""));
+        assert!(never.contains("not synced yet"));
         let html = dioxus_ssr::render_element(board_body(&board));
         for shown in [
             "Wednesday, May 1",

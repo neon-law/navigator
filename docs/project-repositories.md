@@ -1466,6 +1466,10 @@ M4V, MOV and WebM videos, and UTF-8 text up to 256 KiB. Video playback depends o
 Markdown previews show YAML frontmatter in a horizontally scrollable row of field toggles. The body reflows prose to a
 120-character limit, and Navigator LSP diagnostics refer to lines in the original file.
 
+A document's page on the site has an **Open in Navigator Desktop** link for the Firm's side of the matter. It opens the
+synced copy in **Files**, including an attachment filed from email. The link uses a `navigator://files/` address, which
+macOS hands to the installed app. If the file has not synced yet, the view says how to get it.
+
 Use the green window button to enter macOS full screen.
 
 The app opens on **Chats**. Switch views and back without losing the selected file, the expanded folders, or the

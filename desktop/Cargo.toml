@@ -26,6 +26,7 @@ anyhow.workspace = true
 axum.workspace = true
 dioxus = { version = "0.7.9", default-features = false, features = ["desktop", "hooks", "html", "launch", "macro", "signals"] }
 http-range-header = "0.4"
+model.workspace = true
 percent-encoding.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "sync"] }
 tokio-util = { version = "0.7", features = ["io"] }

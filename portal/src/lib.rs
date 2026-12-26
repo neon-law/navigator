@@ -247,6 +247,7 @@ pub(crate) mod calendar_invite_preference;
 /// The nightly Deadline mirror's host-side source.
 pub(crate) mod calendar_mirror;
 pub(crate) mod calendar_push;
+pub(crate) mod calendar_snapshot;
 pub mod canonical_host;
 pub mod ci_auth;
 pub mod clauses;

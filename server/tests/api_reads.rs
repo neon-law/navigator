@@ -207,10 +207,6 @@ async fn seed_fixture_entity_and_brand(pg: &PostgresDb) -> Uuid {
 }
 
 async fn build_fixture() -> Fixture {
-    build_fixture_with(|_| {}).await
-}
-
-async fn build_fixture_with(configure: impl FnOnce(&mut AppState)) -> Fixture {
     let repo_guard = REPO_ENV_LOCK.lock().await;
     repo_store();
     let application_store = store::application_store::ApplicationStore::uninitialized();
@@ -287,11 +283,10 @@ async fn build_fixture_with(configure: impl FnOnce(&mut AppState)) -> Fixture {
     let notation_id =
         seed_matter_content(&application_store, project.id, entity_id, client.id).await;
 
-    let mut state = AppState {
+    let state = AppState {
         sessions: SessionStore::new(KEY),
         ..portal::test_support::app_state(application_store.clone()).await
     };
-    configure(&mut state);
     let storage = state.storage.clone();
     Fixture {
         _repo_guard: repo_guard,

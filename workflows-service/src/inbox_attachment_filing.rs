@@ -166,11 +166,13 @@ pub fn register_dbos(
     db: ApplicationStore,
     storage: Arc<dyn StorageService>,
     scanner: Arc<dyn AttachmentScanner>,
+    receipts: Option<crate::filing_receipt::FilingReceipts>,
 ) -> dbos::Result<AttachmentFilingWorkflow> {
     dbos.register_workflow("FileInboxAttachment", move |job| {
         let db = db.clone();
         let storage = storage.clone();
         let scanner = scanner.clone();
+        let receipts = receipts.clone();
         async move {
             let result = dbos::step_with(
                 "file-approved-inbox-attachment",
@@ -218,7 +220,22 @@ pub fn register_dbos(
                         .map_err(|_| dbos::Error::Application(AttachmentFilingError::Unavailable))
                 },
             )
-            .await
+            .await?;
+            // Filings already recorded without a receipt replay as they ran.
+            if dbos::patch::<AttachmentFilingError>("inbox-attachment-receipt").await? {
+                dbos::step("send-attachment-receipt", || async {
+                    if let Some(receipts) = &receipts {
+                        if let Ok(Some((approval, asset))) =
+                            store::inbox_triage::filed_attachment(job).await
+                        {
+                            receipts.send(&approval.filing, Some(asset)).await;
+                        }
+                    }
+                    Ok(())
+                })
+                .await?;
+            }
+            Ok(())
         }
     })
 }

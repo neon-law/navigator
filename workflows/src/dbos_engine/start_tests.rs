@@ -62,7 +62,10 @@ fn schedules(pg: &PostgresDb, target: Uuid) -> Schedules {
         project_recovery: Some(project_recovery::Context::new(Arc::new(Outage(target)))),
         assistant_chat_purge: Some(pg.clone()),
         forgejo_membership: Some(Arc::new(UnreachableForge { listed: true })),
-        project_calendar: Some(Arc::new(project_calendar::tests::Candidates(Some(target)))),
+        project_calendar: Some(Arc::new(project_calendar::tests::Candidates(
+            Some(target),
+            project_calendar::SnapshotSync::default(),
+        ))),
         member_contacts: Some(member_contacts::Context {
             pg: pg.clone(),
             books: Arc::new(cloud::contacts::FakeContactBooks::default()),
@@ -123,6 +126,7 @@ async fn startup_refuses_a_workflow_name_that_is_already_registered() {
             "ProjectCalendarMembership",
             "ProjectCalendarEventBackup",
             "AttorneyBookingAvailability",
+            "ProjectCalendarSnapshot",
             "MemberContacts",
             "PurchaseActivation",
             "RelationshipGraph",

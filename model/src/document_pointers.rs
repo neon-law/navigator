@@ -556,6 +556,60 @@ pub fn documents_path(slug: &str, folder: &Folder) -> String {
     }
 }
 
+/// The address that opens a synced Project document in Navigator Desktop.
+/// `relative` is the document's path below `documents/`, from
+/// [`documents_path`], so `mail/…` names the checkout's own `mail/` folder.
+/// `None` for a saved message, which the app does not show.
+#[must_use]
+pub fn desktop_link(code: &str, relative: &str) -> Option<String> {
+    let mail = relative.starts_with("mail/");
+    if mail && is_saved_message(std::path::Path::new(relative)) {
+        return None;
+    }
+    let encode = |part| percent_encoding::utf8_percent_encode(part, PATH_SEGMENT).to_string();
+    let path: Vec<_> = relative.split('/').map(encode).collect();
+    Some(format!(
+        "{DESKTOP_FILES}{}/{}{}",
+        encode(code),
+        if mail { "" } else { "documents/" },
+        path.join("/")
+    ))
+}
+
+fn is_saved_message(path: &std::path::Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("eml"))
+}
+
+/// The path below the Navigator Folder that a [`desktop_link`] names.
+/// `None` for any other address, or one whose path is not a plain relative
+/// path.
+#[must_use]
+pub fn desktop_link_path(link: &str) -> Option<std::path::PathBuf> {
+    let parts = link
+        .strip_prefix(DESKTOP_FILES)?
+        .split('/')
+        .map(|part| {
+            let part = percent_encoding::percent_decode_str(part)
+                .decode_utf8()
+                .ok()?;
+            (!part.is_empty() && part != "." && part != ".." && !part.contains(['/', '\0']))
+                .then(|| part.into_owned())
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (parts.len() > 2 && matches!(parts[1].as_str(), "documents" | "mail"))
+        .then(|| parts.iter().collect())
+}
+
+/// Navigator Desktop's address for a file in the Navigator Folder. The app's
+/// `Info.plist` claims the scheme.
+const DESKTOP_FILES: &str = "navigator://files/";
+
+const PATH_SEGMENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.');
+
 impl DocumentPointer {
     /// Whether the pointer names its invoice record: Stripe's, or money
     /// collected outside it.
@@ -791,6 +845,37 @@ impl DocumentPointer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_desktop_link_names_one_synced_project_document() {
+        let link = desktop_link("sample-estate", "Work Product/50% draft.md").unwrap();
+        assert_eq!(
+            link,
+            "navigator://files/sample-estate/documents/Work%20Product/50%25%20draft.md"
+        );
+        assert_eq!(
+            desktop_link_path(&link).unwrap(),
+            std::path::Path::new("sample-estate/documents/Work Product/50% draft.md")
+        );
+        assert_eq!(desktop_link("sample-estate", "mail/one/a.EML"), None);
+        let attachment = desktop_link("sample-estate", "mail/one/a.pdf").unwrap();
+        assert_eq!(
+            desktop_link_path(&attachment).unwrap(),
+            std::path::Path::new("sample-estate/mail/one/a.pdf")
+        );
+        for link in [
+            "https://files/sample/documents/a.pdf",
+            "navigator://files/sample/documents",
+            "navigator://files/sample/documents/",
+            "navigator://files/sample/notes/a.pdf",
+            "navigator://files/sample/documents/../../a.pdf",
+            "navigator://files/sample/documents/%2e%2e/a.pdf",
+            "navigator://files/sample/documents/a%2Fb.pdf",
+            "navigator://files/sample/documents/%ff.pdf",
+        ] {
+            assert_eq!(desktop_link_path(link), None, "{link}");
+        }
+    }
 
     #[test]
     fn docket_link_names_match_the_integrity_values() {
