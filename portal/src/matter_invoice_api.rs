@@ -677,17 +677,16 @@ async fn require_current_trust_account(
     store: &store::application_store::ApplicationStore,
     invoice: &MatterInvoice,
 ) -> Result<(), InvoiceError> {
-    if invoice.destination.as_deref() != Some("trust") {
-        return Ok(());
-    }
-    let project = store::projects::find_by_id(store, invoice.project_id)
-        .await?
-        .ok_or(InvoiceGenerationError::NoMatter)?;
-    let route = store::firm_secrets::stripe_trust_route(store, &project)
-        .await
-        .map_err(|_| InvoiceGenerationError::StripeUnavailable)?;
-    if route.map(|route| route.account) != invoice.stripe_account_id {
-        return Err(InvoiceError::DestinationChanged);
+    if invoice.destination.as_deref() == Some("trust") {
+        let project = store::projects::find_by_id(store, invoice.project_id)
+            .await?
+            .ok_or(InvoiceGenerationError::NoMatter)?;
+        let route = store::firm_secrets::stripe_trust_route(store, &project)
+            .await
+            .map_err(|_| InvoiceGenerationError::StripeUnavailable)?;
+        (route.map(|route| route.account) == invoice.stripe_account_id)
+            .then_some(())
+            .ok_or(InvoiceError::DestinationChanged)?;
     }
     Ok(())
 }
