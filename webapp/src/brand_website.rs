@@ -5,7 +5,7 @@
 //! host.
 //!
 //! This table is the `/app` listing contract and must stay in step with
-//! [`views::brand::BrandKey::hosts`] and [`views::brand::BrandKey::LIVE`].
+//! [`views::brand::BrandKey::hosts`].
 //! It lives here as string data so the wasm client can render listings
 //! without taking a `views` dependency.
 
@@ -13,49 +13,40 @@
 struct CompiledSite {
     key: &'static str,
     www: &'static str,
-    live: bool,
 }
 
 const COMPILED_SITES: &[CompiledSite] = &[
     CompiledSite {
         key: "neon",
         www: "www.neonlaw.com",
-        live: true,
     },
     CompiledSite {
         key: "delete-your-data",
         www: "www.deleteyourdata.com",
-        live: true,
     },
     CompiledSite {
         key: "vesta",
         www: "www.vestaestateplanning.com",
-        live: true,
     },
     CompiledSite {
         key: "abhaya",
         www: "www.abhayaimmigration.com",
-        live: true,
     },
     CompiledSite {
         key: "signals",
         www: "www.signals.law",
-        live: true,
     },
     CompiledSite {
         key: "daybridge",
         www: "www.daybridgedivorce.com",
-        live: true,
     },
     CompiledSite {
         key: "cinch",
         www: "www.cinchcompliance.com",
-        live: true,
     },
     CompiledSite {
         key: "guieb-shook",
         www: "www.guiebshook.com",
-        live: true,
     },
 ];
 
@@ -64,7 +55,6 @@ const COMPILED_SITES: &[CompiledSite] = &[
 pub struct BrandWebsite {
     pub key: String,
     pub production_host: Option<&'static str>,
-    pub live: bool,
 }
 
 impl BrandWebsite {
@@ -74,13 +64,11 @@ impl BrandWebsite {
         match COMPILED_SITES.iter().find(|site| site.key == key) {
             Some(site) => Self {
                 production_host: Some(site.www),
-                live: site.live,
                 key,
             },
             None => Self {
                 key,
                 production_host: None,
-                live: false,
             },
         }
     }
@@ -125,7 +113,6 @@ mod tests {
     fn a_live_compiled_key_names_its_www_host() {
         let site = BrandWebsite::from_key("delete-your-data");
         assert_eq!(site.production_host, Some("www.deleteyourdata.com"));
-        assert!(site.live);
         assert_eq!(
             site.attached_line(),
             "delete-your-data (www.deleteyourdata.com)"
@@ -137,7 +124,6 @@ mod tests {
     fn a_runtime_key_has_no_public_host() {
         let site = BrandWebsite::from_key("acme-brand");
         assert!(site.production_host.is_none());
-        assert!(!site.live);
         assert_eq!(site.attached_line(), "acme-brand (no public host)");
         assert_eq!(site.host_line(), "No public host");
     }
@@ -152,25 +138,6 @@ mod tests {
                 site.www
             );
         }
-        let live: Vec<&str> = COMPILED_SITES
-            .iter()
-            .filter(|site| site.live)
-            .map(|site| site.key)
-            .collect();
-        assert_eq!(
-            live,
-            [
-                "neon",
-                "delete-your-data",
-                "vesta",
-                "abhaya",
-                "signals",
-                "daybridge",
-                "cinch",
-                "guieb-shook",
-            ],
-            "the live listing set is the launched house brands"
-        );
     }
 
     #[test]
@@ -188,8 +155,8 @@ mod registry_parity {
     use super::BrandWebsite;
     use views::brand::BrandKey;
 
-    /// The `/app` listing table is a copy of the compiled registry. If a key,
-    /// `www` host, or live flag drifts, the inventory lies.
+    /// The `/app` listing table is a copy of the compiled registry. If a key
+    /// or `www` host drifts, the inventory lies.
     #[test]
     fn the_listing_table_matches_the_compiled_registry() {
         assert_eq!(super::COMPILED_SITES.len(), BrandKey::ALL.len());
@@ -201,7 +168,6 @@ mod registry_parity {
                 Some(key.canonical_host()),
                 "{name} www host"
             );
-            assert_eq!(site.live, key.is_live(), "{name} live flag");
         }
     }
 }
