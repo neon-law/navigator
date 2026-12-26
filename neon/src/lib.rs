@@ -382,8 +382,8 @@ fn indexed_pages(mark: &str) -> Vec<portal::LlmsTxtLink> {
             "Credit and privacy monitoring",
             "/delete-your-data",
             "Neon's gateway page naming Signals.law as the destination for credit and privacy \
-             monitoring: alerts, plain explanations, and trusted contacts, at $50 a month once \
-             enrollment opens. Signals is in beta and monitoring has not started.",
+             monitoring: alerts, plain explanations, and trusted contacts. Signals is in beta and \
+             monitoring has not started.",
         ),
     ];
     pages.extend([
@@ -406,8 +406,8 @@ fn indexed_pages(mark: &str) -> Vec<portal::LlmsTxtLink> {
         indexed_page(
             "Legal Aid",
             "/legal-aid",
-            "Hosted Navigator for legal aid organizations: a monthly price per user plus model \
-             tokens, with the organization's own brand name and Forgejo instance included.",
+            "Hosted Navigator for legal aid organizations, with the organization's own brand name \
+             and Forgejo instance included.",
         ),
         indexed_page(
             "Presentations",

@@ -45,34 +45,24 @@ pub fn divorce_gateway(branding: &views::brand::Branding) -> PageContent {
 mod firm_copy_tests {
     use webapp::marketing_page::{Band, Paragraph};
 
-    /// Hosted Navigator is offered only to legal aid organizations: the one
-    /// price card lives on `/legal-aid`, and no other Neon page prices it.
+    /// Neon is self-service and publishes no prices. Signals and the practice
+    /// Brands carry the Firm's priced services.
     #[test]
-    fn hosted_navigator_is_priced_only_for_legal_aid_organizations() {
-        let pricing_cards = |page: webapp::marketing_page::PageContent| {
-            page.bands
-                .into_iter()
-                .filter_map(|band| match band {
-                    Band::Cards {
-                        pricing_style: true,
-                        items,
-                        ..
-                    } => Some(items),
-                    _ => None,
-                })
-                .flatten()
-                .collect::<Vec<_>>()
-        };
+    fn neon_pages_publish_no_price() {
         let branding = &views::brand::DEFAULT_BRANDING;
-        let cards = pricing_cards(super::legal_aid(branding));
-        assert_eq!(cards.len(), 1);
-        assert_eq!(cards[0].title, "Legal aid organizations");
-        assert_eq!(cards[0].chips.len(), 1);
-        assert!(cards[0]
-            .cadence
-            .as_deref()
-            .is_some_and(|c| c.contains("model tokens")));
-        assert!(pricing_cards(crate::locales::neon_home(branding)).is_empty());
+        for page in [
+            crate::locales::neon_home(branding),
+            super::legal_aid(branding),
+            super::delete_your_data_gateway(branding),
+            super::estate_planning_gateway(branding),
+            super::divorce_gateway(branding),
+        ] {
+            let price_card =
+                |band: &Band| matches!(band, Band::Cards { pricing_style, .. } if *pricing_style);
+            assert!(!page.bands.iter().any(price_card));
+            let text = serde_yaml::to_string(&page).expect("page serializes");
+            assert!(!text.contains('$'), "{text}");
+        }
     }
 
     /// Every string the services band puts in front of a reader: the

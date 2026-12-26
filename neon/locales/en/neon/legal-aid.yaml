@@ -1,28 +1,19 @@
 head_title: "{site_name} | Legal Aid"
 meta_description: >-
-  Hosted Navigator for legal aid organizations: one price per user per month
-  plus model tokens, with your own brand name and Forgejo instance included.
+  Hosted Navigator for legal aid organizations, with your own brand name and
+  Forgejo instance included.
 title: Legal Aid
 bands:
-  - kind: cards
-    anchor: pricing
-    overline: Hosted Navigator
-    heading: One price for legal aid organizations.
-    description: >-
-      Model tokens are billed on top at the provider's cost, with no markup.
-    pricing_style: true
-    items:
-      - title: Legal aid organizations
-        chips: ["$20"]
-        cadence: / user / month, plus model tokens
-        body:
-          - - text: Hosted Navigator for your organization, under your own brand name.
-        features:
-          - Your organization's name, colors, and websites
-          - Your own Forgejo instance for Project repositories
-          - Hosting, upgrades, backups, and sign-in
-        href: https://guiebshook.com/contact
-        href_label: Ask about hosting
+  - kind: statement
+    heading: Hosted Navigator
+    lead: We host Navigator for legal aid organizations.
+    body:
+      - - text: >-
+            Your organization's name, colors, and websites, and your own Forgejo
+            instance for Project repositories. We run the hosting, upgrades,
+            backups, and sign-in.
+      - - text: Ask about hosting
+          href: https://guiebshook.com/contact
   - kind: statement
     heading: Learn Navigator
     lead: Two open workshops.

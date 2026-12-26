@@ -805,9 +805,9 @@ directives.
 
 {{slide-brand:daybridge}}
 
-**$5,000 flat fee** for legal advice and discovery work.
+**Contested divorce:** legal advice and discovery work for one flat fee.
 
-**$500 one-time fee** for a mutual agreement, including unlimited lifetime revisions to the agreement.
+**Mutual agreement:** one flat fee, including unlimited lifetime revisions to the agreement.
 
 Court costs, outside discovery expenses, and model usage are billed separately.
 

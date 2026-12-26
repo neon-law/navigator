@@ -41,8 +41,7 @@ things get contentious.
 
 ---
 
-Our ongoing-counsel offer starts at $50 per active day. Additional flat fees may apply and are quoted in the engagement
-letter. We agree on the scope and pricing before you engage us.
+We agree on the scope and the fees before you engage us, and the engagement letter states both.
 
 ### Common contracts
 
