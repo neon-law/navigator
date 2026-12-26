@@ -824,7 +824,7 @@ fn confirm_delivery_form(show: bool, action: &str, csrf: &str) -> Element {
             button { class: "nav-btn nav-btn--primary", r#type: "submit", "Confirm delivery" }
         }
         p { class: "nav-muted",
-            "The firm signature is on the letter. Confirming delivery closes the Project."
+            "Confirming delivery closes the Project, marks open Tasks as done, and cancels open Deadlines."
         }
     }
 }

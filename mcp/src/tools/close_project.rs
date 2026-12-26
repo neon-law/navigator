@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::ToolError;
+use super::{ReadScope, ToolError};
 
 #[must_use]
 pub fn descriptor() -> Value {
@@ -33,6 +33,11 @@ pub fn descriptor() -> Value {
                     "enum": ["pitch_declined", "pitch_lapsed", "pitch_withdrawn", "pitch_superseded", "engagement_completed", "client_terminated", "firm_withdrew"],
                     "description": "Why the matter closed. The allowed values depend on whether onboarding was on file before the close."
                 },
+                "close_deadlines": {
+                    "type": "string",
+                    "enum": ["cancel", "complete"],
+                    "description": "Supply the attorney's confirmed choice when any Task or Deadline is open. Closure marks the remaining Tasks done and applies this choice to every open Deadline."
+                },
                 "effective_at": {
                     "type": "string",
                     "format": "date-time",
@@ -52,6 +57,7 @@ struct Args {
     #[serde(default)]
     attestation: Option<bool>,
     reason: store::projects::ClosureReason,
+    close_deadlines: Option<store::projects::DeadlineClose>,
     effective_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
@@ -67,8 +73,10 @@ fn refusal(project: uuid::Uuid, error: store::projects::ProjectCommandError) -> 
 
 pub async fn call(
     application_store: &store::application_store::ApplicationStore,
+    scope: &ReadScope,
     arguments: &Value,
 ) -> Result<Value, ToolError> {
+    use store::projects::{self, Transition};
     let args: Args = super::decode_args(arguments)?;
     if !args.attestation.unwrap_or(false) {
         return Err(ToolError::InvalidArguments(
@@ -76,15 +84,43 @@ pub async fn call(
         ));
     }
 
-    let closed = store::projects::transition_project_with_reason(
+    let actor = match scope {
+        ReadScope::Membership { person_id, role } | ReadScope::Directory { person_id, role } => {
+            if !projects::can_access_as_lawyer(
+                application_store,
+                Some(*person_id),
+                *role,
+                args.project_id,
+            )
+            .await
+            .map_err(|error| ToolError::Database(error.to_string()))?
+            {
+                return Err(ToolError::NotFound(format!(
+                    "project_id={}",
+                    args.project_id
+                )));
+            }
+            Some(*person_id)
+        }
+        ReadScope::Deployment if args.close_deadlines.is_none() => None,
+        _ => {
+            return Err(ToolError::Forbidden(
+                "A signed-in lawyer must confirm the closeout.".into(),
+            ));
+        }
+    };
+    let closed = projects::transition_project_with_closeout(
         application_store,
         args.project_id,
-        store::projects::Transition::Close,
+        Transition::Close,
         Some(args.reason),
+        None,
         args.effective_at,
+        actor,
+        args.close_deadlines,
     )
     .await
-    .map_err(|error| refusal(args.project_id, error))?;
+    .map_err(|error| transition_refusal(args.project_id, error))?;
 
     let summary = format!(
         "Closed project id={} ({}, status={}, closed_at={}).",
@@ -105,9 +141,22 @@ pub async fn call(
     }))
 }
 
+fn transition_refusal(id: uuid::Uuid, error: store::projects::ProjectTransitionError) -> ToolError {
+    use store::projects::ProjectTransitionError;
+    match error {
+        ProjectTransitionError::Command(error) => refusal(id, error),
+        ProjectTransitionError::CloseWorkUnconfirmed => ToolError::InvalidArguments(
+            "Confirm the open work closeout with close_deadlines=cancel or close_deadlines=complete.".into(),
+        ),
+        ProjectTransitionError::LegalPlanPaymentPending(_) => {
+            ToolError::InvalidArguments("Legal Plan payment is pending.".into())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{call, descriptor};
+    use super::{call, descriptor, ReadScope};
     use crate::tools::ToolError;
     use serde_json::json;
     use store::projects::{create, NewProject};
@@ -165,18 +214,36 @@ mod tests {
             let application_store = crate::test_fixtures::handle();
             let id = project(&application_store).await;
             let effective_at = chrono::Utc::now();
-
-            let result = call(
+            let actor = store::persons::create(
                 &application_store,
-                &json!({
-                    "project_id": id,
-                    "attestation": true,
-                    "reason": "pitch_declined",
-                    "effective_at": effective_at,
-                }),
-            )
-            .await
-            .expect("close project");
+                &store::persons::NewPerson::with_role(
+                    "Synthetic closing lawyer", "closing-lawyer@example.test", store::persons::Role::Lawyer,
+                ),
+            ).await.unwrap().id;
+            store::projects::add_participation(&application_store, id, actor, "lawyer")
+                .await.unwrap();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let task = store::tasks::create(
+                &pg, id, actor,
+                &store::tasks::NewProjectTask {
+                    title: "Synthetic task".into(),
+                    body: None,
+                    assignee_id: None,
+                    due_on: None,
+                    filing: None,
+                },
+            ).await.unwrap();
+            let scope = ReadScope::Membership { person_id: actor, role: store::persons::Role::Lawyer };
+            let mut close = json!({
+                "project_id": id, "attestation": true, "reason": "pitch_declined", "effective_at": effective_at,
+            });
+            assert!(matches!(call(&application_store, &scope, &close).await,
+                Err(ToolError::InvalidArguments(message)) if message.contains("close_deadlines")));
+            close["close_deadlines"] = json!("complete");
+            let result = call(&application_store, &scope, &close).await.expect("close project");
+            let task = store::tasks::find_by_id(&pg, task.id).await.unwrap();
+            assert_eq!(task.state, store::tasks::TaskState::Done);
+            assert_eq!(task.resolution.unwrap().recorded_by, actor);
 
             assert_eq!(result["structuredContent"]["status"], "closed");
             assert_eq!(
@@ -194,18 +261,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn closeout_confirmation_requires_authorized_project_access() {
+        store::test_support::with_postgres(async {
+            let db = crate::test_fixtures::handle();
+            let id = project(&db).await;
+            let actor = store::test_support::dri_person(&db).await;
+            let caller = ReadScope::Membership { person_id: actor, role: store::persons::Role::Lawyer };
+            let args = json!({"project_id":id,"attestation":true,"reason":"pitch_declined","close_deadlines":"cancel"});
+            assert!(matches!(call(&db, &ReadScope::Deployment, &args).await, Err(ToolError::Forbidden(_))));
+            assert!(matches!(call(&db, &caller, &args).await, Err(ToolError::NotFound(_))));
+            let pg = db.postgres().await.unwrap();
+            store::test_support::hide_table(&pg, "person_project_role").await;
+            assert!(matches!(call(&db, &caller, &args).await, Err(ToolError::Database(_))));
+            store::test_support::restore_table(&pg, "person_project_role").await;
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn requires_attestation_and_rejects_unknown_fields() {
         store::test_support::with_postgres(async {
         let application_store = crate::test_fixtures::handle();
         let id = project(&application_store).await;
 
-        let error = call(&application_store, &json!({"project_id": id}))
+        let error = call(&application_store, &ReadScope::Deployment, &json!({"project_id": id}))
             .await
             .expect_err("missing attestation must be rejected");
         assert!(matches!(error, ToolError::InvalidArguments(_)));
 
         let error = call(
             &application_store,
+            &ReadScope::Deployment,
             &json!({"project_id": id, "attestation": true, "reason": "pitch_declined", "closed_at": "now"}),
         )
         .await
@@ -222,12 +308,12 @@ mod tests {
             let close = |attestation: bool| {
                 json!({"project_id": missing, "attestation": attestation, "reason": "pitch_declined"})
             };
-            let withheld = call(&application_store, &close(false)).await.unwrap_err();
+            let withheld = call(&application_store, &ReadScope::Deployment, &close(false)).await.unwrap_err();
             assert!(
                 matches!(&withheld, ToolError::InvalidArguments(m) if m.contains("attestation=true")),
                 "{withheld:?}"
             );
-            let unknown = call(&application_store, &close(true)).await.unwrap_err();
+            let unknown = call(&application_store, &ReadScope::Deployment, &close(true)).await.unwrap_err();
             assert!(
                 matches!(&unknown, ToolError::NotFound(m) if m.contains(&missing.to_string())),
                 "{unknown:?}"
@@ -244,6 +330,7 @@ mod tests {
             let close = async |reason: &str| {
                 call(
                     &application_store,
+                    &ReadScope::Deployment,
                     &json!({"project_id":id,"attestation":true,"reason":reason}),
                 )
                 .await
@@ -293,5 +380,11 @@ mod tests {
             let refused = super::refusal(project, error);
             assert_eq!(format!("{refused:?}"), format!("{expected:?}"));
         }
+        let pending = store::projects::ProjectTransitionError::LegalPlanPaymentPending(vec![
+            "Synthetic claim".into(),
+        ]);
+        assert!(
+            matches!(super::transition_refusal(project, pending), ToolError::InvalidArguments(message) if message == "Legal Plan payment is pending.")
+        );
     }
 }

@@ -4674,9 +4674,18 @@ pub async fn matter_close(
     project_code: &str,
     reason: model::projects::ClosureReason,
     effective_at: Option<chrono::DateTime<chrono::Utc>>,
+    close_deadlines: Option<model::projects::DeadlineClose>,
 ) -> ExitCode {
     run(async {
-        post_project_transition(host, project_code, "close", reason, effective_at).await?;
+        post_project_transition(
+            host,
+            project_code,
+            "close",
+            reason,
+            effective_at,
+            close_deadlines,
+        )
+        .await?;
         println!(
             "{} {}",
             palette::dim("closed matter"),
@@ -4694,7 +4703,7 @@ pub async fn matter_reopen(
     effective_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> ExitCode {
     run(async {
-        post_project_transition(host, project_code, "reopen", reason, effective_at).await?;
+        post_project_transition(host, project_code, "reopen", reason, effective_at, None).await?;
         println!(
             "Project reopened. If its source repository is archived, unarchive it in the forge."
         );
@@ -4791,6 +4800,7 @@ async fn post_project_transition(
     transition: &str,
     reason: impl serde::Serialize,
     effective_at: Option<chrono::DateTime<chrono::Utc>>,
+    close_deadlines: Option<model::projects::DeadlineClose>,
 ) -> Result<()> {
     let (base, token) = resolve(host)?;
     let client = reqwest::Client::new();
@@ -4805,6 +4815,9 @@ async fn post_project_transition(
     let mut payload = serde_json::json!({ "transition": transition, "reason": reason });
     if let Some(effective_at) = effective_at {
         payload["effective_at"] = serde_json::json!(effective_at);
+    }
+    if let Some(disposition) = close_deadlines {
+        payload["close_deadlines"] = serde_json::json!(disposition);
     }
     let action = format!("{transition} project `{project_code}`");
     let request = client.post(&url).json(&payload);
@@ -11137,7 +11150,8 @@ mod tests {
                 Some(server_uri.as_str()),
                 "not-a-matter",
                 store::projects::ClosureReason::PitchDeclined,
-                None
+                None,
+                None,
             )
             .await,
             ExitCode::from(2)
@@ -11175,7 +11189,8 @@ mod tests {
                 Some(server_uri.as_str()),
                 "acme",
                 store::projects::ClosureReason::EngagementCompleted,
-                None
+                None,
+                None,
             )
             .await,
             ExitCode::from(2)
@@ -11220,7 +11235,8 @@ mod tests {
                 Some(server_uri.as_str()),
                 "acme",
                 store::projects::ClosureReason::EngagementCompleted,
-                Some(effective_at)
+                Some(effective_at),
+                None,
             )
             .await,
             ExitCode::SUCCESS
@@ -12452,7 +12468,8 @@ mod tests {
                 host,
                 "acme",
                 store::projects::ClosureReason::EngagementCompleted,
-                None
+                None,
+                None,
             )
             .await,
             ExitCode::SUCCESS

@@ -713,7 +713,7 @@ async fn timer_menu_data() -> Result<TimerMenu, ServerFnError> {
     let role = crate::admin_listing::require_lawyer().await?;
     let actor = crate::admin_listing::injected_person_id().await;
     let db = consume_context::<store::application_store::ApplicationStore>();
-    let mut projects = store::access::visible_projects_as_lawyer(
+    let mut projects = store::access::active_participating_projects(
         &db,
         actor,
         crate::lawyer_dashboard::store_role(role),

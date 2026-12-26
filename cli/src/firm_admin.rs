@@ -361,14 +361,15 @@ impl Site {
                         .await?;
                 }
                 (None, RetireMode::Close { reason, deadlines }) if !closed => {
-                    crate::projects::archive::plan_deadlines(
+                    let choice = crate::projects::archive::confirm_close_work(
                         Some(&self.base),
                         &project.code,
                         deadlines.map(crate::commands::DeadlineCloseArg::into_choice),
-                        false,
                     )
                     .await?;
-                    let body = serde_json::json!({ "transition": "close", "reason": reason });
+                    let body = serde_json::json!({
+                        "transition": "close", "reason": reason, "close_deadlines": choice,
+                    });
                     let path = format!("/app/api/projects/{}/lifecycle", project.id);
                     self.send(Method::POST, &path, &body, "close Project")
                         .await?;
@@ -1570,7 +1571,7 @@ mod tests {
         Mock::given(method("POST"))
             .and(path(format!("/app/api/projects/{open_id}/lifecycle")))
             .and(body_json(
-                json!({ "transition": "close", "reason": "engagement_completed" }),
+                json!({ "transition": "close", "reason": "engagement_completed", "close_deadlines": "cancel" }),
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
             .expect(3)
@@ -1615,7 +1616,7 @@ mod tests {
             "--reason",
             "engagement_completed",
             "--deadlines",
-            "keep",
+            "cancel",
         ];
         assert_eq!(firm(&close).await, ExitCode::FAILURE);
         Mock::given(method("DELETE"))
@@ -1891,7 +1892,7 @@ pub enum SiteFirmCmd {
         /// Why the matters closed.
         #[arg(long, value_enum, requires = "close")]
         reason: Option<crate::commands::ClosureReasonArg>,
-        /// Resolve every open Deadline the same way when closing.
+        /// Confirm Task closeout and choose how to resolve all open Deadlines.
         #[arg(long, value_enum, requires = "close")]
         deadlines: Option<crate::commands::DeadlineCloseArg>,
         /// Print the plan and write nothing.

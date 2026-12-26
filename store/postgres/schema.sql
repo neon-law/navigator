@@ -9314,3 +9314,7 @@ CREATE INDEX drive_export_purge_project ON drive_export_purge (project_id);
 ALTER TABLE legal_plan ADD COLUMN logo_object_key TEXT;
 ALTER TABLE firm ADD COLUMN plan_contact_email TEXT;
 ALTER TABLE firm ADD CONSTRAINT firm_plan_contact_email_format CHECK (plan_contact_email ~ '^[a-z0-9._+-]+@([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$' AND length(plan_contact_email) <= 254);
+
+-- Migration: 20261226003000_project_close_task_event_source.sql
+ALTER TABLE project_task_events DROP CONSTRAINT project_task_events_source_check;
+ALTER TABLE project_task_events ADD CONSTRAINT project_task_events_source_check CHECK (source IN ('google', 'forgejo', 'project_close'));

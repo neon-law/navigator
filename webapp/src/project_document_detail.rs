@@ -64,7 +64,7 @@ pub struct DocumentFacts {
     pub viewer_src: Option<String>,
     /// The matter this document is filed on.
     pub back_href: String,
-    /// The matter's Documents tab. `None` under the client lens, which has no such tab.
+    /// The Documents tab in the reader's workspace.
     #[serde(default)]
     pub documents_href: Option<String>,
 }
@@ -262,8 +262,7 @@ async fn load() -> Result<DocumentDetailView, ServerFnError> {
             evidence_share_href,
             viewer_src,
             back_href: format!("{base}/{project_code}"),
-            documents_href: (role != ViewerRole::Client)
-                .then(|| crate::sections::page::MatterTab::Documents.href(&project_code)),
+            documents_href: Some(format!("{base}/{project_code}/documents")),
         }),
         failed: false,
         role,
@@ -430,7 +429,9 @@ fn render_document(resource: &Resource<Result<DocumentDetailView, ServerFnError>
     rsx! {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
+        crate::redesign::AppShell { active: "Projects",
+        path: view.document.as_ref().and_then(|doc| doc.documents_href.clone())
+            .unwrap_or_else(|| crate::app_chrome::APP_PROJECTS_HREF.to_string()),
         div { id: "project-document", class: "nav-theme",
             if let Some(doc) = view.document.as_ref() {
                 {document_body(doc, &view.firm_name)}

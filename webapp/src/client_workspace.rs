@@ -1122,7 +1122,7 @@ fn documents(view: &ClientWorkspace) -> Element {
             ul { class: "client-rows",
                 for doc in &view.documents {
                     li {
-                        a { href: "/portal/projects/{doc.code}/documents/{doc.id}/download", "{doc.path}" }
+                        a { href: "/portal/projects/{doc.code}/documents/{doc.id}", "{doc.path}" }
                         span { class: "meta", " {doc.matter}" }
                     }
                 }

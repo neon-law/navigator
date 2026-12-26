@@ -2466,7 +2466,7 @@ pub async fn confirm_delivery_post(
             .into_response();
     }
     if let Err(error) =
-        store::projects::close_for_notation(&state.application_store, notation_id).await
+        store::projects::close_for_notation(&state.application_store, notation_id, acting).await
     {
         return (StatusCode::INTERNAL_SERVER_ERROR, error).into_response();
     }

@@ -3035,6 +3035,17 @@ test_portal_preview_admission_does_not_reach_client_pages if {
     not authz.allow with input as {"path": ["portal", "projects"], "method": "GET", "session": {"role": "client", "source": "ci"}}
 }
 
+test_lawyer_browser_can_reach_portal_document_read_routes if {
+    session := object.union(lawyer_session, {"source": "browser"})
+    docs := ["portal", "projects", "synthetic", "documents"]
+    authz.allow with input as {"path": docs, "method": "GET", "session": session}
+    authz.allow with input as {"path": array.concat(docs, ["asset"]), "method": "GET", "session": session}
+    authz.allow with input as {"path": array.concat(docs, ["asset", "download"]), "method": "GET", "session": session}
+    not authz.allow with input as {"path": docs, "method": "POST", "session": session}
+    not authz.allow with input as {"path": docs, "method": "GET", "session": object.union(session, {"source": "ci"})}
+    not authz.allow with input as {"path": docs, "method": "GET", "session": object.union(session, {"role": "clerk"})}
+}
+
 # ---------- /app/client/{page} ----------
 # The client workspace. Every authenticated tier reaches the GET route — the
 # handler scopes it to the client, or to a firm-side preview — and nothing

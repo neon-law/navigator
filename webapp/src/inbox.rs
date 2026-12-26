@@ -1623,14 +1623,20 @@ fn firm_thread_delivery(messages: &[store::inbox::Message]) -> String {
 }
 
 #[cfg(feature = "server")]
-fn firm_thread_project_options(projects: &[store::inbox::ProjectChoice]) -> Vec<ProjectOption> {
-    projects
+fn firm_thread_project_options(
+    projects: &[store::projects::Project],
+    firm: uuid::Uuid,
+) -> Vec<ProjectOption> {
+    let mut options: Vec<_> = projects
         .iter()
+        .filter(|project| project.firm_id == Some(firm))
         .map(|project| ProjectOption {
             id: project.id.to_string(),
             label: format!("{} ({})", project.name, project.code),
         })
-        .collect()
+        .collect();
+    options.sort_by(|a, b| a.label.cmp(&b.label));
+    options
 }
 
 #[cfg(feature = "server")]
@@ -1658,6 +1664,13 @@ async fn firm_thread_page(conversation_id: uuid::Uuid) -> Result<InboxThreadPage
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))?
         .ok_or_else(|| ServerFnError::new("Inbox access required"))?;
+    let project_choices = store::access::active_participating_projects(
+        &application_store,
+        Some(actor),
+        role_row.role,
+    )
+    .await
+    .map_err(ServerFnError::new)?;
     let assigned_project = firm_assigned_project(
         &application_store,
         actor,
@@ -1717,7 +1730,7 @@ async fn firm_thread_page(conversation_id: uuid::Uuid) -> Result<InboxThreadPage
             Vec::new()
         },
         messages,
-        projects: firm_thread_project_options(&detail.projects),
+        projects: firm_thread_project_options(&project_choices, detail.conversation.firm_id),
         assign_action: Some(format!("/app/inbox/{conversation_id}/assign")),
         can_attribute: matches!(role, ViewerRole::Lawyer | ViewerRole::Clerk),
         note_action: None,

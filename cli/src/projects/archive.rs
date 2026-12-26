@@ -2,9 +2,13 @@
 
 use anyhow::{ensure, Context, Result};
 use chrono::{DateTime, Utc};
-use model::projects::ClosureReason;
+use model::projects::{ClosureReason, DeadlineClose};
 use serde::{Deserialize, Serialize};
-use std::{path::Path, process::ExitCode};
+use std::{
+    io::{self, BufRead, IsTerminal, Write},
+    path::Path,
+    process::ExitCode,
+};
 
 use super::{
     forge_forgejo::ForgejoForge,
@@ -197,7 +201,7 @@ pub(crate) struct CloseOptions {
     pub effective_at: Option<DateTime<Utc>>,
     pub no_archive: bool,
     pub dry_run: bool,
-    pub deadlines: Option<super::deadline::DeadlineChoice>,
+    pub deadlines: Option<DeadlineClose>,
     /// Close the live Project with no checkout and file no repository snapshot.
     pub no_repository: bool,
 }
@@ -296,40 +300,59 @@ async fn preview_tasks(host: Option<&str>, code: &str) -> Result<()> {
             .parse::<uuid::Uuid>()
             .context("an open Task has an invalid id")?;
         let state = row["state"].as_str().unwrap_or_default();
-        println!("Task {id} ({state}): review for retirement");
+        println!("Task {id} ({state}): mark done when the Project closes");
     }
     Ok(())
 }
 
-/// Preview the recorded choice or the decision still needed. On a live run,
-/// collect a choice for each open Deadline before applying any dispositions.
-pub(crate) async fn plan_deadlines(
-    host: Option<&str>,
-    code: &str,
-    choice: Option<super::deadline::DeadlineChoice>,
-    dry_run: bool,
-) -> Result<()> {
-    let open = super::deadline::fetch_open_deadlines(host, code).await?;
-    if dry_run && choice.is_none() {
-        for deadline in open {
-            println!("Deadline {}: choose complete, cancel, or keep", deadline.id);
-        }
-        return Ok(());
-    }
-    let plan = match choice {
-        Some(choice) => super::deadline::scripted_deadline_plan(&open, Some(choice))?,
-        None if std::io::IsTerminal::is_terminal(&std::io::stdin()) => {
-            super::deadline::prompt_deadline_plan(&open)?
-        }
-        None => super::deadline::scripted_deadline_plan(&open, None)?,
-    };
-    if !dry_run {
-        super::deadline::apply_deadline_plan(host, code, &plan).await?;
-    }
-    for (id, choice) in &plan {
-        println!("Deadline {id}: {}", choice.as_str());
+async fn preview_close_work(host: Option<&str>, code: &str) -> Result<()> {
+    preview_tasks(host, code).await?;
+    for row in super::deadline::fetch_open_deadlines(host, code).await? {
+        println!("Deadline {}: {}", row.id, row.title);
     }
     Ok(())
+}
+
+pub(crate) async fn confirm_close_work(
+    host: Option<&str>,
+    code: &str,
+    choice: Option<DeadlineClose>,
+) -> Result<Option<DeadlineClose>> {
+    confirm_close_work_prompt(
+        host,
+        code,
+        choice,
+        io::stdin().is_terminal(),
+        io::BufReader::new(io::stdin()),
+        &mut io::stderr(),
+    )
+    .await
+}
+
+async fn confirm_close_work_prompt(
+    host: Option<&str>,
+    code: &str,
+    choice: Option<DeadlineClose>,
+    interactive: bool,
+    mut input: impl BufRead,
+    output: &mut (dyn Write + Send),
+) -> Result<Option<DeadlineClose>> {
+    if choice.is_some() || !interactive {
+        return Ok(choice);
+    }
+    preview_close_work(host, code).await?;
+    write!(
+        output,
+        "Closing {code} marks all open Tasks done. Type 'cancel deadlines' or 'complete deadlines' to confirm: "
+    )?;
+    output.flush()?;
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    match answer.trim() {
+        "cancel deadlines" => Ok(Some(DeadlineClose::Cancel)),
+        "complete deadlines" => Ok(Some(DeadlineClose::Complete)),
+        _ => anyhow::bail!("Project closure was not confirmed."),
+    }
 }
 
 /// Close a Project that has no checkout, or whose checkout can never match the
@@ -353,10 +376,7 @@ async fn close_without_repository(
         check_closeout(host, code, options.reason, |line| eprintln!("{line}")).await?;
     }
     if options.dry_run {
-        preview_tasks(host, code).await?;
-    }
-    plan_deadlines(host, code, options.deadlines, options.dry_run).await?;
-    if options.dry_run {
+        preview_close_work(host, code).await?;
         if reconcile {
             println!("dry run: reviewed open work on closed Project {code}");
         } else {
@@ -367,7 +387,9 @@ async fn close_without_repository(
         }
         return Ok(());
     }
-    let closed = remote::matter_close(host, code, options.reason, options.effective_at).await;
+    let choice = confirm_close_work(host, code, options.deadlines).await?;
+    let closed =
+        remote::matter_close(host, code, options.reason, options.effective_at, choice).await;
     ensure!(closed == ExitCode::SUCCESS, "could not close the Project");
     let client = DocumentClient::connect(host, code).await?;
     client
@@ -416,13 +438,9 @@ pub(crate) async fn close(
         let host = host.or(manifest.host.as_deref());
         if project.status != "closed" {
             check_closeout(host, code, options.reason, |line| eprintln!("{line}")).await?;
-            if !options.dry_run {
-                plan_deadlines(host, code, options.deadlines, false).await?;
-            }
         }
         if options.dry_run {
-            preview_tasks(host, code).await?;
-            plan_deadlines(host, code, options.deadlines, true).await?;
+            preview_close_work(host, code).await?;
             println!("{}", serde_json::to_string(&states)?);
             return Ok(());
         }
@@ -438,8 +456,10 @@ pub(crate) async fn close(
                 filed.is_none(),
                 "the Project already has a filed repository archive"
             );
+            let choice = confirm_close_work(host, code, options.deadlines).await?;
             let closed =
-                remote::matter_close(host, code, options.reason, options.effective_at).await;
+                remote::matter_close(host, code, options.reason, options.effective_at, choice)
+                    .await;
             ensure!(closed == ExitCode::SUCCESS, "could not close the Project");
         }
         let same_commit = filed
@@ -735,7 +755,7 @@ mod tests {
             effective_at: None,
             no_archive: false,
             dry_run: true,
-            deadlines: Some(super::super::deadline::DeadlineChoice::Cancel),
+            deadlines: Some(DeadlineClose::Cancel),
             no_repository: true,
         };
         assert_eq!(
@@ -767,7 +787,7 @@ mod tests {
                 .and(path(format!("/app/api/projects/{project}/{resource}")))
                 .and(header("Authorization", "Bearer test-token"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(response))
-                .expect(1)
+                .expect(5)
                 .mount(&site)
                 .await;
         }
@@ -780,12 +800,62 @@ mod tests {
                 effective_at: None,
                 no_archive: false,
                 dry_run: true,
-                deadlines: Some(super::super::deadline::DeadlineChoice::Keep),
+                deadlines: None,
                 no_repository: true,
             },
         )
         .await
         .expect("preview existing open work");
+        let mut silent = Vec::new();
+        assert_eq!(
+            confirm_close_work_prompt(
+                Some(&host),
+                "matter",
+                None,
+                false,
+                "".as_bytes(),
+                &mut silent
+            )
+            .await
+            .unwrap(),
+            None
+        );
+        assert!(silent.is_empty());
+        for (answer, expected) in [
+            ("cancel deadlines\n", Some(DeadlineClose::Cancel)),
+            ("complete deadlines\n", Some(DeadlineClose::Complete)),
+            ("\n", None),
+        ] {
+            let mut prompt = Vec::new();
+            let confirmed = confirm_close_work_prompt(
+                Some(&host),
+                "matter",
+                None,
+                true,
+                answer.as_bytes(),
+                &mut prompt,
+            )
+            .await;
+            assert!(String::from_utf8(prompt)
+                .unwrap()
+                .contains("marks all open Tasks done"));
+            if let Some(expected) = expected {
+                assert_eq!(confirmed.unwrap(), Some(expected));
+            } else {
+                assert!(confirmed.unwrap_err().to_string().contains("not confirmed"));
+            }
+        }
+        let mut blocked = io::Cursor::new(&mut [][..]);
+        let refused = confirm_close_work_prompt(
+            Some(&host),
+            "matter",
+            None,
+            true,
+            "".as_bytes(),
+            &mut blocked,
+        )
+        .await;
+        assert!(refused.unwrap_err().downcast_ref::<io::Error>().is_some());
         assert!(site
             .received_requests()
             .await
@@ -1200,45 +1270,6 @@ mod tests {
         forgejo.verify().await;
     }
 
-    /// At a terminal the lawyer answers for each open Deadline.
-    #[tokio::test]
-    async fn a_close_at_a_terminal_asks_about_each_open_deadline() {
-        if crate::test_paths::run_on_terminal(
-            concat!(
-                module_path!(),
-                "::a_close_at_a_terminal_asks_about_each_open_deadline"
-            ),
-            "cancel\n",
-        ) {
-            return;
-        }
-        let (id, deadline) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
-        let (site, _login) =
-            crate::projects::test_login::site(serde_json::json!([{"id": id, "code": "matter"}]))
-                .await;
-        let answer = crate::projects::test_login::answer;
-        let route = format!("/app/api/projects/{id}/deadlines");
-        let row = serde_json::json!([{
-            "id": deadline, "status": "open", "title": "File the reply",
-            "due_at": "2026-12-30T17:00:00Z",
-        }]);
-        answer(&site, "GET", &route, 200, row).await;
-        let cancel = format!("{route}/{deadline}/cancel");
-        answer(&site, "POST", &cancel, 200, serde_json::json!({})).await;
-        // A dry run names each Deadline without asking or changing it.
-        for dry_run in [true, false] {
-            plan_deadlines(Some(&site.uri()), "matter", None, dry_run)
-                .await
-                .unwrap();
-        }
-        let requests = site.received_requests().await.unwrap();
-        let cancelled = requests
-            .iter()
-            .filter(|request| request.url.path() == cancel)
-            .count();
-        assert_eq!(cancelled, 1);
-    }
-
     #[tokio::test]
     async fn an_open_project_dry_run_reads_both_states_and_refuses_a_second_filing() {
         if crate::test_paths::run_in_subprocess(concat!(
@@ -1502,8 +1533,7 @@ mod tests {
         }
     }
 
-    /// Each open Deadline is planned, applied unless the run is dry, and printed.
-    /// Closing without a checkout files the no-snapshot record.
+    /// Closeout is confirmed on the lifecycle call along with the no-checkout close.
     #[tokio::test]
     async fn closing_without_a_checkout_plans_deadlines_and_files_the_no_snapshot_record() {
         let (open, closed) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
@@ -1519,8 +1549,6 @@ mod tests {
         }]);
         answer(&site, "GET", &route, 200, row).await;
         empty_tasks(&site, open).await;
-        let cancel = format!("{route}/{deadline}/cancel");
-        answer(&site, "POST", &cancel, 200, serde_json::json!({})).await;
         accept_close_and_filing(&site).await;
         let host = site.uri();
         let options = |dry_run| CloseOptions {
@@ -1528,7 +1556,7 @@ mod tests {
             effective_at: None,
             no_archive: false,
             dry_run,
-            deadlines: Some(crate::projects::deadline::DeadlineChoice::Cancel),
+            deadlines: Some(DeadlineClose::Cancel),
             no_repository: true,
         };
         let root = tempfile::tempdir().unwrap();
@@ -1542,9 +1570,11 @@ mod tests {
         assert_eq!(filed.len(), 1);
         assert_eq!(filed[0]["slug"], "closed_without_repository.txt");
         assert_eq!(filed[0]["metadata"]["repository_snapshot"], "not_filed");
-        let sent = site.received_requests().await.unwrap();
-        let canceled = sent.iter().filter(|call| call.url.path() == cancel);
-        assert_eq!(canceled.count(), 1);
+        assert_eq!(
+            posted(&site, "/lifecycle").await[0]["close_deadlines"],
+            "cancel"
+        );
+        assert!(posted(&site, "/cancel").await.is_empty());
         let error = close_without_repository(Some(&host), "old", options(false))
             .await
             .unwrap_err();

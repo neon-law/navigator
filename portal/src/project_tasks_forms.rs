@@ -92,6 +92,15 @@ pub(crate) async fn create(
             Err(refused) => return refused,
         };
 
+    if !input.matter.trim().is_empty() {
+        match store::projects::active_project_ids(std::slice::from_ref(&project)).await {
+            Ok(active) if !active.is_empty() => {}
+            Ok(_) => return back_to_tasks(&code, Some("Choose an active matter.")),
+            Err(_) => {
+                return back_to_tasks(&code, Some("The matter could not be verified. Try again."))
+            }
+        }
+    }
     let title = input.title.trim().to_string();
     let body = input.body.trim().to_string();
     let Ok(assignee_id) = parse_assignee(&input.assignee_id) else {

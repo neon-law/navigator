@@ -1883,7 +1883,7 @@ pub enum ProjectsCmd {
         /// Close a Project with no checkout (or a retired Brand host) and file no repository snapshot.
         #[arg(long, conflicts_with_all = ["no_archive"])]
         no_repository: bool,
-        /// Resolve every open Deadline the same way. Required when the close is not interactive.
+        /// Confirm Task closeout and choose how to resolve all open Deadlines.
         #[arg(long, value_enum)]
         deadlines: Option<DeadlineCloseArg>,
         #[command(flatten)]
@@ -4018,15 +4018,13 @@ pub enum ReopenReasonArg {
 pub enum DeadlineCloseArg {
     Complete,
     Cancel,
-    Keep,
 }
 
 impl DeadlineCloseArg {
-    pub(crate) const fn into_choice(self) -> crate::projects::deadline::DeadlineChoice {
+    pub(crate) const fn into_choice(self) -> model::projects::DeadlineClose {
         match self {
-            Self::Complete => crate::projects::deadline::DeadlineChoice::Complete,
-            Self::Cancel => crate::projects::deadline::DeadlineChoice::Cancel,
-            Self::Keep => crate::projects::deadline::DeadlineChoice::Keep,
+            Self::Complete => model::projects::DeadlineClose::Complete,
+            Self::Cancel => model::projects::DeadlineClose::Cancel,
         }
     }
 }
@@ -11166,8 +11164,8 @@ mod gate_entry_tests {
     /// Every `--reason` spelling maps to the stored reason of the same name.
     #[test]
     fn each_closure_reason_flag_maps_to_the_reason_it_names() {
-        use crate::projects::deadline::DeadlineChoice;
         use clap::ValueEnum as _;
+        use model::projects::DeadlineClose as DeadlineChoice;
         for arg in super::ClosureReasonArg::value_variants() {
             let flag = arg.to_possible_value().unwrap().get_name().to_owned();
             let stored = serde_json::to_value(arg.into_reason()).unwrap();
@@ -11176,10 +11174,6 @@ mod gate_entry_tests {
         assert_eq!(
             super::DeadlineCloseArg::Complete.into_choice(),
             DeadlineChoice::Complete
-        );
-        assert_eq!(
-            super::DeadlineCloseArg::Keep.into_choice(),
-            DeadlineChoice::Keep
         );
         assert_eq!(
             super::DeadlineCloseArg::Cancel.into_choice(),

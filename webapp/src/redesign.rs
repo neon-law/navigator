@@ -209,16 +209,17 @@ async fn get_firm_library(
 fn FirmLibraryItem(link: crate::app_chrome::FirmLibraryLink) -> Element {
     match link.href {
         Some(href) => rsx! {
-            a { href: "{href}", target: "_blank", rel: "noopener",
+            a { href: "{href}", target: "_blank", rel: "noopener", title: "Library",
+                "aria-label": "Library (opens in a new tab)",
                 {ic("book")}
-                "Library"
+                span { class: "sidebar-label", "Library" }
                 span { class: "nav-visually-hidden", " (opens in a new tab)" }
             }
         },
         None => rsx! {
-            a { "aria-disabled": "true",
+            a { "aria-disabled": "true", title: "Library unavailable", "aria-label": "Library unavailable",
                 {ic("book")}
-                "Library"
+                span { class: "sidebar-label", "Library" }
                 span { class: "count", "Not provisioned" }
             }
         },
@@ -359,8 +360,10 @@ fn FirmSwitcher(firms: ShellFirms, brand: Option<String>, badge: Option<String>)
         .unwrap_or_else(|| "All my Firms".into());
     rsx! {
         button { class: "workspace", r#type: "button", "data-pop": "ws-menu", "popovertarget": "ws-menu", "aria-haspopup": "menu",
+            "aria-label": "{switcher_name(&firm_name)}", title: "{switcher_name(&firm_name)}",
             if let Some(src) = badge { img { class: "ws-badge", src: "{src}", alt: "" } }
-            span { "{switcher_name(&firm_name)}" }
+            else { span { class: "compact-firm-icon", "aria-hidden": "true", {ic("brief")} } }
+            span { class: "sidebar-label", "{switcher_name(&firm_name)}" }
             span { class: "chev", "⌄" }
         }
         div { id: "ws-menu", class: "pop-source", "popover": "manual",
@@ -420,6 +423,9 @@ pub fn Shell(
     #[cfg(not(feature = "server"))]
     let version = env!("CARGO_PKG_VERSION");
     let release = format!("{}/tag/{version}", crate::cli_release::RELEASES_HREF);
+    let account_name = person
+        .as_ref()
+        .map_or("Account", |person| person.name.as_str());
     let bottom = [
         ("Home", "home"),
         ("Calendar", "cal"),
@@ -434,7 +440,13 @@ pub fn Shell(
         a { class: "workspace-skip", href: "#workspace-main", "Skip to main content" }
         div { class: "shell", id: "shell",
             aside { class: "sidebar", "aria-label": "Application",
-                div { class: "logo", span { dangerous_inner_html: LOGO } b { "Navigator" } }
+                div { class: "logo",
+                    button { class: "nav-sidebar-toggle", r#type: "button", "data-act": "nav-compact",
+                        "aria-label": "Compact sidebar", "aria-pressed": "false", title: "Toggle compact sidebar",
+                        span { "aria-hidden": "true", dangerous_inner_html: LOGO }
+                    }
+                    b { class: "sidebar-label", "Navigator" }
+                }
                 FirmSwitcher { firms, brand, badge }
                 nav { class: "nav", "aria-label": "Workspace",
                     for (index, link) in workspace.iter().enumerate() {
@@ -446,8 +458,9 @@ pub fn Shell(
                             let on = link.label == active;
                             rsx! {
                                 a { class: if on { "active" } else { "" }, href: "{link.href}", "aria-current": if on { "page" },
+                                    title: "{label}",
                                     {ic(icon)}
-                                    "{label}"
+                                    span { class: "sidebar-label", "{label}" }
                                     if let Some(count) = link.count.filter(|_| matches!(link.label.as_str(), "Deadlines" | "Tasks" | "Inbox")) {
                                         if link.label != "Deadlines" || count > 0 {
                                             span { class: if link.label == "Deadlines" { "count alert" } else { "count" }, "{count}" }
@@ -470,16 +483,17 @@ pub fn Shell(
                     }
                 }
                 button { class: "me", r#type: "button", "data-pop": "me-menu", "popovertarget": "me-menu", "aria-haspopup": "menu",
+                    "aria-label": "{account_name}", title: "{account_name}",
                     if let Some(p) = &person {
                         if p.photo {
                             img { class: "avatar", src: "/app/me/avatar", alt: "", width: "28", height: "28" }
                         } else {
                             span { class: "avatar c1", "{initials(&p.name)}" }
                         }
-                        div { b { "{p.name}" } span { "{p.role}" } }
+                        div { class: "sidebar-label", b { "{p.name}" } span { "{p.role}" } }
                     } else {
                         span { class: "avatar c1", "?" }
-                        div { b { "Account" } }
+                        div { class: "sidebar-label", b { "Account" } }
                     }
                     span { class: "chev", "⌃" }
                 }

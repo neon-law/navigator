@@ -1282,7 +1282,7 @@ fn shared_documents(view: &ProjectDetailView) -> Element {
                 if !folder.files.is_empty() {
                     ul { aria_label: "Files",
                         for (name, id) in &folder.files {
-                            li { a { class: "nav-link", href: "{prefix}/projects/{view.code}/documents/{id}/download", "{name}" } }
+                            li { a { class: "nav-link", href: "{prefix}/projects/{view.code}/documents/{id}", "{name}" } }
                         }
                     }
                 }
@@ -1826,7 +1826,7 @@ mod render_tests {
             ..ProjectDetailView::default()
         });
         assert!(
-            nested.contains(r#"/download">complaint.pdf</a>"#),
+            nested.contains(r#"href="/portal/projects/acme/documents/00000000-0000-0000-0000-0000000000aa">complaint.pdf</a>"#),
             "{nested}"
         );
     }

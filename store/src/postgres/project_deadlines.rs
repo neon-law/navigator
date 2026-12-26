@@ -1,6 +1,8 @@
 //! Transactional Deadline replay identity and calendar revisions.
 
-use crate::project_deadlines::{Deadline, DeadlineError, STATUS_CANCELLED};
+use crate::project_deadlines::{
+    Deadline, DeadlineError, STATUS_CANCELLED, STATUS_COMPLETE, STATUS_OPEN,
+};
 use chrono::DateTime;
 use uuid::Uuid;
 
@@ -446,6 +448,37 @@ pub(crate) async fn lock_project(
     Ok(())
 }
 
+pub(crate) async fn close_for_project(
+    conn: &mut sqlx::PgConnection,
+    project: Uuid,
+    actor: Uuid,
+    disposition: crate::projects::DeadlineClose,
+    now: DateTime<chrono::Utc>,
+) -> Result<(), sqlx::Error> {
+    use crate::projects::DeadlineClose;
+    sqlx::query(
+        "SELECT set_config('navigator.actor', $1, true),
+                set_config('navigator.change_source', 'project_close', true)",
+    )
+    .bind(actor.to_string())
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "UPDATE project_deadlines SET status=$2, updated_at=$3,
+             calendar_sequence=coalesce(calendar_sequence, greatest(floor(extract(epoch FROM updated_at))::bigint, 0)) + 1
+         WHERE project_id=$1 AND status='open'",
+    )
+    .bind(project)
+    .bind(match disposition {
+        DeadlineClose::Cancel => STATUS_CANCELLED,
+        DeadlineClose::Complete => STATUS_COMPLETE,
+    })
+    .bind(now)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 async fn resolve_effort(
     conn: &mut sqlx::PgConnection,
     project: Uuid,
@@ -475,6 +508,23 @@ async fn resolve_effort(
         ));
     }
     Ok((minutes, source))
+}
+
+async fn require_open_project(
+    conn: &mut sqlx::PgConnection,
+    project: Uuid,
+) -> Result<(), DeadlineError> {
+    let status: Option<String> = sqlx::query_scalar("SELECT status FROM project WHERE id=$1")
+        .bind(project)
+        .fetch_optional(conn)
+        .await
+        .map_err(crate::postgres::matter::MatterAuthorityError::from)?;
+    if status.as_deref().is_some_and(|status| status != "open") {
+        return Err(DeadlineError::Invalid(
+            "Deadlines can only be opened on an open Project.".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) async fn persist_on(
@@ -523,6 +573,9 @@ pub(crate) async fn persist_on(
     } else {
         stored.status
     };
+    if status == STATUS_OPEN && old.as_ref().is_none_or(|row| row.status != STATUS_OPEN) {
+        require_open_project(conn, project).await?;
+    }
     let (effort, effort_source) = resolve_effort(conn, project, n, old.as_ref(), reviewed).await?;
     // Identical retries do not create another calendar notification revision.
     if let Some(existing) = old.as_ref().filter(|row| {

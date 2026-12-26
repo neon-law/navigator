@@ -1771,16 +1771,16 @@ it equals the local `HEAD` and `main` on each recorded forge, then closes the Pr
 Repository](glossary/closed-repository.md) ZIP, and verifies that each repository is archived. A mismatch names both
 commits and holds the close. Re-archiving files a new revision of the existing `closed_repository` asset, and the
 readback reports the commit on each configured forge. `--dry-run` verifies the repositories and main commits and lists
-open Task and Deadline IDs for review. It lists Tasks as retirement candidates and shows any `--deadlines` choice or
-asks the lawyer to choose complete, cancel, or keep. Add `--no-repository` to preview open work in an already closed
-Project through the signed-in site without a checkout. The preview is read-only. `--no-archive` closes and files while
-leaving the forges writable. For an already closed Project,
-`navigator project repository archive <code> --dir <checkout>` (also `--dry-run`) resumes filing and archiving after the
-reported refusal is fixed. `navigator project status <code>` reports the archived flag and commit on each configured
-forge when the site and forge sessions can verify them. `project close <code> --no-repository` closes a Project with no
-checkout, or whose Brand host is retired, through the signed-in session; it files no snapshot and records a note that
-none was filed. `navigator site firm retire <slug> --to <firm>` or `--close --reason <reason>` empties a Firm of every
-Project without checkouts, then deletes it; `--dry-run` prints the plan.
+open Task and Deadline IDs for review. The live close asks the lawyer to confirm how open Tasks and Deadlines are
+[resolved](deadlines.md#closing-a-project). Add `--no-repository` to preview open work in an already closed Project
+through the signed-in site without a checkout. The preview is read-only. `--no-archive` closes and files while leaving
+the forges writable. For an already closed Project, `navigator project repository archive <code> --dir <checkout>` (also
+`--dry-run`) resumes filing and archiving after the reported refusal is fixed. `navigator project status <code>` reports
+the archived flag and commit on each configured forge when the site and forge sessions can verify them. `project close
+<code> --no-repository` closes a Project with no checkout, or whose Brand host is retired, through the signed-in
+session; it files no snapshot and records a note that none was filed. `navigator site firm retire <slug> --to <firm>` or
+`--close --reason <reason>` empties a Firm of every Project without checkouts, then deletes it; `--dry-run` prints the
+plan.
 
 **Offboard.** `navigator project offboard --filed` finishes a close from an offboarding PDF already on the Project, and
 `navigator project offboard --cancel` retires an [Offboarding](glossary/offboarding.md) Notation still at BEGIN.

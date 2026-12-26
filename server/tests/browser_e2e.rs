@@ -1569,6 +1569,7 @@ async fn billing_dashboard_opens_matter_finances_and_preserves_the_sidebar() {
         return;
     };
     login_as_lawyer(&c).await;
+    ensure_sample_project_is_active().await;
     c.goto(&format!("{}/app/portal", base_url())).await.unwrap();
     wait_for_text(&c, "Quick entry", Duration::from_secs(20)).await;
     assert!(c.find(Locator::Css("#quick button")).await.is_ok());
@@ -1832,14 +1833,12 @@ async fn daily_billing_projects(
     )
     .await
     .unwrap();
-    store::projects::add_participation(&db, other_host.id, lawyer.id, "lawyer")
-        .await
-        .unwrap();
     let next_day = day.succ_opt().unwrap();
-    for project in [&first, &second] {
+    for project in [&first, &second, &other_host] {
         store::projects::add_participation(&db, project.id, lawyer.id, "lawyer")
             .await
             .unwrap();
+        store::test_support::seed_signed_onboarding(&db, project.id, lawyer.id).await;
     }
     for (project, rate, effective_on) in [
         (&first, 30000, day),
@@ -8407,6 +8406,25 @@ async fn repository_draft_inventory_and_open_pin_the_image_git_commit_and_body()
     browser.close().await.unwrap();
 }
 
+async fn ensure_sample_project_is_active() {
+    let db = postgres_browser_store().await.unwrap();
+    let sample = store::projects::find_by_code(&db, store::seed::SAMPLE_LITIGATION_CODE)
+        .await
+        .unwrap()
+        .unwrap();
+    let lawyer = store::persons::find_by_email_ci(&db, "lawyer@neonlaw.com")
+        .await
+        .unwrap()
+        .unwrap();
+    if store::projects::active_project_ids(std::slice::from_ref(&sample))
+        .await
+        .unwrap()
+        .is_empty()
+    {
+        store::test_support::seed_signed_onboarding(&db, sample.id, lawyer.id).await;
+    }
+}
+
 /// A signed-in lawyer keeps the selected template when choosing a Project.
 #[tokio::test]
 async fn nevada_formation_start_offers_personal_and_client_projects() {
@@ -8414,6 +8432,7 @@ async fn nevada_formation_start_offers_personal_and_client_projects() {
         return;
     };
     login_as_lawyer(&browser).await;
+    ensure_sample_project_is_active().await;
     let path = "/notations/nevada-llc-formation/start";
     browser
         .goto(&format!("{}{path}", base_url()))
@@ -8443,6 +8462,47 @@ async fn nevada_formation_start_offers_personal_and_client_projects() {
         .contains("personal"));
     assert_form_csrf(&browser, "form").await;
     chatgpt_connection::verify(&browser, &base_url(), &project_id).await;
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_compact_sidebar_persists_across_workspace_pages() {
+    let Some(browser) = new_client_or_skip().await else {
+        return;
+    };
+    login_as_lawyer(&browser).await;
+    browser.set_window_size(1280, 900).await.unwrap();
+    browser
+        .goto(&format!("{}/app/inbox", base_url()))
+        .await
+        .unwrap();
+    let toggle = "[data-act='nav-compact']";
+    scroll_and_js_click(&browser, toggle).await;
+    browser
+        .wait()
+        .for_element(Locator::Css("#shell.nav-compact"))
+        .await
+        .unwrap();
+    browser
+        .goto(&format!("{}/app/tasks", base_url()))
+        .await
+        .unwrap();
+    browser
+        .wait()
+        .for_element(Locator::Css("#shell.nav-compact"))
+        .await
+        .unwrap();
+    let button = browser.find(Locator::Css(toggle)).await.unwrap();
+    assert_eq!(
+        button.attr("aria-pressed").await.unwrap().as_deref(),
+        Some("true")
+    );
+    scroll_and_js_click(&browser, toggle).await;
+    browser
+        .wait()
+        .for_element(Locator::Css("#shell:not(.nav-compact)"))
+        .await
+        .unwrap();
     browser.close().await.unwrap();
 }
 

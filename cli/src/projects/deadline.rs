@@ -1264,32 +1264,6 @@ pub(crate) struct OpenDeadline {
     pub title: String,
 }
 
-/// What `project close` does with each open Deadline.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DeadlineChoice {
-    Complete,
-    Cancel,
-    Keep,
-}
-
-impl DeadlineChoice {
-    fn verb(self) -> Option<&'static str> {
-        match self {
-            Self::Complete => Some("complete"),
-            Self::Cancel => Some("cancel"),
-            Self::Keep => None,
-        }
-    }
-
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Complete => "complete",
-            Self::Cancel => "cancel",
-            Self::Keep => "keep",
-        }
-    }
-}
-
 /// Open rows from a Project deadline list. Other statuses are already resolved.
 pub(crate) fn open_deadlines_from(rows: &[Value]) -> Vec<OpenDeadline> {
     rows.iter()
@@ -1310,28 +1284,6 @@ pub(crate) fn open_deadlines_from(rows: &[Value]) -> Vec<OpenDeadline> {
         .collect()
 }
 
-/// A non-interactive close applies one choice to every open Deadline. With no
-/// choice, the close is refused and the open rows are named.
-pub(crate) fn scripted_deadline_plan(
-    open: &[OpenDeadline],
-    choice: Option<DeadlineChoice>,
-) -> Result<Vec<(Uuid, DeadlineChoice)>> {
-    if open.is_empty() {
-        return Ok(Vec::new());
-    }
-    let Some(choice) = choice else {
-        let listed = open
-            .iter()
-            .map(|row| format!("  {} {}", row.id, row.title))
-            .collect::<Vec<_>>()
-            .join("\n");
-        anyhow::bail!(
-            "open Deadlines need a choice before this Project can close. Pass --deadlines complete, --deadlines cancel, or --deadlines keep.\n{listed}"
-        );
-    };
-    Ok(open.iter().map(|row| (row.id, choice)).collect())
-}
-
 pub(crate) async fn fetch_open_deadlines(
     host: Option<&str>,
     code: &str,
@@ -1348,55 +1300,6 @@ pub(crate) async fn fetch_open_deadlines(
         .as_array()
         .ok_or_else(|| anyhow!("deadline list is not an array"))?;
     Ok(open_deadlines_from(rows))
-}
-
-pub(crate) async fn apply_deadline_plan(
-    host: Option<&str>,
-    code: &str,
-    plan: &[(Uuid, DeadlineChoice)],
-) -> Result<()> {
-    if plan.iter().all(|(_, choice)| choice.verb().is_none()) {
-        return Ok(());
-    }
-    let (base, token, project_id, _) = coordinates_with_code(host, Some(code)).await?;
-    for (id, choice) in plan {
-        if let Some(verb) = choice.verb() {
-            post_transition(&base, &token, project_id, *id, verb).await?;
-        }
-    }
-    Ok(())
-}
-
-/// Ask for complete, cancel, or keep on each open Deadline.
-pub(crate) fn prompt_deadline_plan(open: &[OpenDeadline]) -> Result<Vec<(Uuid, DeadlineChoice)>> {
-    read_deadline_plan(open, &mut std::io::stdin().lock())
-}
-
-fn read_deadline_plan(
-    open: &[OpenDeadline],
-    input: &mut impl std::io::BufRead,
-) -> Result<Vec<(Uuid, DeadlineChoice)>> {
-    use std::io::Write;
-    let mut plan = Vec::new();
-    for row in open {
-        eprint!(
-            "Deadline {} {} is open. complete, cancel, or keep? ",
-            row.id, row.title
-        );
-        std::io::stderr().flush()?;
-        let mut line = String::new();
-        if input.read_line(&mut line)? == 0 {
-            anyhow::bail!("deadline choice ended before {}", row.id);
-        }
-        let choice = match line.trim() {
-            "complete" => DeadlineChoice::Complete,
-            "cancel" => DeadlineChoice::Cancel,
-            "keep" => DeadlineChoice::Keep,
-            other => anyhow::bail!("deadline choice `{other}` is not complete, cancel, or keep"),
-        };
-        plan.push((row.id, choice));
-    }
-    Ok(plan)
 }
 
 pub async fn complete(host: Option<&str>, project: Option<&str>, id: Uuid) -> ExitCode {
@@ -1458,75 +1361,6 @@ mod tests {
             .await
             .unwrap_err();
         assert!(!super::timed_out(&refused.into()));
-    }
-
-    #[test]
-    fn a_scripted_close_names_open_deadlines_until_a_choice_is_given() {
-        let id = Uuid::now_v7();
-        let rows = vec![
-            serde_json::json!({"id": id, "status": "open", "title": "Answer"}),
-            serde_json::json!({"id": Uuid::now_v7(), "status": "complete", "title": "Done"}),
-        ];
-        let open = super::open_deadlines_from(&rows);
-        assert_eq!(open.len(), 1);
-        let error = super::scripted_deadline_plan(&open, None).unwrap_err();
-        let message = error.to_string();
-        assert!(
-            message.contains(&id.to_string())
-                && message.contains("Answer")
-                && message.contains("--deadlines"),
-            "{message}"
-        );
-        let plan = super::scripted_deadline_plan(&open, Some(super::DeadlineChoice::Keep)).unwrap();
-        assert_eq!(plan, vec![(id, super::DeadlineChoice::Keep)]);
-        assert!(super::scripted_deadline_plan(&[], None).unwrap().is_empty());
-    }
-
-    #[test]
-    fn an_interactive_close_reads_one_choice_per_open_deadline() {
-        use super::DeadlineChoice::{Cancel, Complete, Keep};
-        let open: Vec<_> = (0..3)
-            .map(|_| super::OpenDeadline {
-                id: Uuid::now_v7(),
-                title: "Synthetic deadline".into(),
-            })
-            .collect();
-        let read = |answers: &str| super::read_deadline_plan(&open, &mut answers.as_bytes());
-        assert_eq!(
-            read("complete\n cancel \nkeep\n").unwrap(),
-            vec![
-                (open[0].id, Complete),
-                (open[1].id, Cancel),
-                (open[2].id, Keep)
-            ]
-        );
-        assert!(read("complete\n")
-            .unwrap_err()
-            .to_string()
-            .contains("ended before"));
-        assert!(read("archive\n")
-            .unwrap_err()
-            .to_string()
-            .contains("`archive` is not complete, cancel, or keep"));
-    }
-
-    /// Standard input that ends leaves every Deadline undecided. The fresh
-    /// process has no terminal to read.
-    #[test]
-    fn a_close_prompt_reads_standard_input() {
-        if crate::test_paths::run_in_subprocess(concat!(
-            module_path!(),
-            "::a_close_prompt_reads_standard_input"
-        )) {
-            return;
-        }
-        assert!(super::prompt_deadline_plan(&[]).unwrap().is_empty());
-        let id = Uuid::new_v4();
-        let open = super::open_deadlines_from(&[
-            serde_json::json!({"id": id, "status": "open", "title": "File the reply"}),
-        ]);
-        let error = super::prompt_deadline_plan(&open).unwrap_err().to_string();
-        assert_eq!(error, format!("deadline choice ended before {id}"));
     }
 
     /// A front end that refuses a POST without `Content-Length`, the way the
@@ -2533,8 +2367,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_close_plan_reads_open_rows_and_posts_only_the_chosen_transitions() {
-        use super::DeadlineChoice::{Cancel, Complete, Keep};
+    async fn closeout_preview_lists_only_open_deadlines() {
         let id = Uuid::new_v4();
         let (server, _login) = site(json!([{"id": id, "code": CODE}])).await;
         let host = server.uri();
@@ -2562,28 +2395,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(first, "Answer due"), (second, "Deadline")]
         );
-        for (row, verb) in [(first, "complete"), (second, "cancel")] {
-            Mock::given(method("POST"))
-                .and(path(format!("{door}/{row}/{verb}")))
-                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": row})))
-                .expect(1)
-                .mount(&server)
-                .await;
-        }
-        super::apply_deadline_plan(
-            Some(&host),
-            CODE,
-            &[(first, Complete), (second, Cancel), (kept, Keep)],
-        )
-        .await
-        .unwrap();
-        // Keeping every row needs no site at all.
-        super::apply_deadline_plan(Some("http://127.0.0.1:9"), CODE, &[(kept, Keep)])
-            .await
-            .unwrap();
-        assert_eq!(Complete.as_str(), "complete");
-        assert_eq!(Keep.as_str(), "keep");
-
         server.reset().await;
         answer(
             &server,
@@ -3214,13 +3025,5 @@ mod tests {
         let mut unnamed = serde_json::json!("no row");
         annotate_row(&mut unnamed);
         assert_eq!(unnamed, "no row");
-        let choices = [
-            super::DeadlineChoice::Complete,
-            super::DeadlineChoice::Cancel,
-        ];
-        assert_eq!(
-            choices.map(super::DeadlineChoice::as_str),
-            ["complete", "cancel"]
-        );
     }
 }

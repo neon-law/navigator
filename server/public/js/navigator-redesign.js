@@ -6,6 +6,23 @@
   let opener = null;
   const overlay = () => document.getElementById("overlay");
   const shell = () => document.getElementById("shell");
+  const compactKey = "navigator.compact-sidebar";
+  const desktop = matchMedia("(width > 860px)");
+
+  function sidebarMode(compact) {
+    shell()?.classList.toggle("nav-compact", compact);
+    const toggle = shell()?.querySelector("[data-act=nav-compact]");
+    if (toggle) {
+      toggle.disabled = !desktop.matches;
+      toggle.setAttribute("aria-pressed", String(compact && desktop.matches));
+    }
+  }
+
+  function restoreSidebarMode() {
+    let compact = false;
+    try { compact = localStorage.getItem(compactKey) === "true"; } catch { /* Use the full sidebar. */ }
+    sidebarMode(compact);
+  }
 
   function closeAll() {
     if (pop) { pop.classList.remove("popover"); if (pop.matches(":popover-open")) pop.hidePopover(); pop = null; }
@@ -49,6 +66,14 @@
         else open(trigger, menu);
         return;
       }
+    }
+    const compact = event.target.closest("[data-act=nav-compact]");
+    if (compact && desktop.matches) {
+      closeAll();
+      const next = !shell()?.classList.contains("nav-compact");
+      sidebarMode(next);
+      try { localStorage.setItem(compactKey, String(next)); } catch { /* Keep the current page's choice. */ }
+      return;
     }
     const drawer = event.target.closest("[data-act=nav-open]");
     if (drawer) {
@@ -210,8 +235,13 @@
   const schedulePlace = () => { if (!placing) { placing = true; requestAnimationFrame(placeSidebar); } };
   addEventListener("scroll", schedulePlace, { passive: true });
   addEventListener("resize", schedulePlace);
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", placeSidebar);
-  else placeSidebar();
+  function initializeSidebar() {
+    placeSidebar();
+    restoreSidebarMode();
+  }
+  desktop.addEventListener("change", () => sidebarMode(shell()?.classList.contains("nav-compact") ?? false));
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initializeSidebar);
+  else initializeSidebar();
   // Escape closes a menu or the drawer and hands focus back to whatever opened it.
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;

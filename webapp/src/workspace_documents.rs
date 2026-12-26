@@ -266,6 +266,7 @@ pub struct DocumentsPage {
     /// in scope sits in, for the folder filter.
     folders: Vec<String>,
     matters: Vec<MatterDocs>,
+    active_matter_codes: Vec<String>,
     /// The Recent or Drafts rows, newest first, at most [`LISTED`].
     listed: Vec<DocRow>,
     /// How many files the view or search matched, rendered or not.
@@ -439,6 +440,14 @@ async fn load_documents_page_data() -> Result<DocumentsPage, ServerFnError> {
         .filter(|p| p.status != "closed")
         .collect();
     projects.sort_by(|a, b| (&a.name, &a.code).cmp(&(&b.name, &b.code)));
+    let active = store::projects::active_project_ids(&scope.projects)
+        .await
+        .map_err(crate::lawyer_project_detail::server_error)?;
+    let active_matter_codes = projects
+        .iter()
+        .filter(|p| active.contains(&p.id))
+        .map(|p| p.code.clone())
+        .collect();
     let mut all = Vec::new();
     for project in projects {
         all.push((
@@ -469,6 +478,7 @@ async fn load_documents_page_data() -> Result<DocumentsPage, ServerFnError> {
         kinds,
         folders,
         matters,
+        active_matter_codes,
         listed,
         matched,
     })
@@ -711,7 +721,7 @@ fn listing(page: &DocumentsPage) -> Element {
             input { class: "field search-in", r#type: "search", name: "term", value: "{f.term}", placeholder: "Search file names", "aria-label": "Search file names" }
             select { class: "field", name: "matter", "aria-label": "Matter", "data-auto-submit": "true",
                 option { value: "", "All matters" }
-                for m in &page.matters { option { value: "{m.code}", selected: f.matter == m.code, "{m.code}" } }
+                for m in page.matters.iter().filter(|m| page.active_matter_codes.contains(&m.code)) { option { value: "{m.code}", selected: f.matter == m.code, "{m.code}" } }
             }
             select { class: "field", name: "folder", "aria-label": "Folder", "data-auto-submit": "true",
                 option { value: "", "All folders" }
@@ -1086,6 +1096,7 @@ mod tests {
             stats,
             kinds,
             folders: TOP.iter().map(|top| (*top).to_string()).collect(),
+            active_matter_codes: matters.iter().map(|matter| matter.code.clone()).collect(),
             matters,
             listed,
             matched,
@@ -1297,6 +1308,7 @@ mod tests {
             store::projects::designate_dri(&db, matter.id, lawyer, store::projects::DriSide::Lawyer)
                 .await
                 .unwrap();
+            store::test_support::seed_signed_onboarding(&db, matter.id, lawyer).await;
             for (name, kind, visibility, published) in [
                 ("order.pdf", "court_order", "client", Some("2026-12-01T10:00:00Z")),
                 ("notes.docx", "memo", "internal", None),
@@ -1354,7 +1366,19 @@ mod tests {
                 assert_eq!(page.filters.view, view);
                 let names: Vec<_> = page.matters.iter().map(|m| m.name.as_str()).collect();
                 assert_eq!(names, ["A first matter", "Documented matter"]);
+                assert_eq!(page.active_matter_codes.as_slice(), std::slice::from_ref(&matter.code));
             }
+            store::test_support::hide_table(&pg, "onboarding_signature_evidence").await;
+            let unavailable = crate::workspace_agenda::server_harness::serve(
+                crate::people::ViewerRole::Admin,
+                Some(lawyer),
+                "",
+                db,
+                load_documents_page_data(),
+            )
+            .await;
+            assert!(unavailable.is_err());
+            store::test_support::restore_table(&pg, "onboarding_signature_evidence").await;
         })
         .await;
     }

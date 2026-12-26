@@ -419,6 +419,20 @@ async fn detailed_receipts(
 }
 
 #[cfg(feature = "server")]
+async fn active_matters(
+    projects: Vec<store::projects::Project>,
+) -> Result<Vec<(String, String)>, ServerFnError> {
+    let active = store::projects::active_project_ids(&projects)
+        .await
+        .map_err(crate::lawyer_project_detail::server_error)?;
+    Ok(projects
+        .into_iter()
+        .filter(|project| active.contains(&project.id))
+        .map(|project| (project.code, project.name))
+        .collect())
+}
+
+#[cfg(feature = "server")]
 async fn load_agenda_data() -> Result<Agenda, ServerFnError> {
     use crate::lawyer_project_detail::server_error;
     use dioxus_fullstack_core::FullstackContext;
@@ -510,7 +524,7 @@ async fn load_agenda_data() -> Result<Agenda, ServerFnError> {
             .collect(),
         shell_person: shell_person(&db, actor, role).await?,
         matter_rows: matter_rows(&pg, &projects).await?,
-        matters: projects.into_iter().map(|p| (p.code, p.name)).collect(),
+        matters: active_matters(projects).await?,
     })
 }
 
@@ -2366,6 +2380,9 @@ pub(super) mod tests {
                     .await
                     .unwrap();
             }
+            store::test_support::seed_signed_onboarding(&db, matter.id, lawyer).await;
+            let stranger = seed_project_on_firm(&db, Some(firm), "Unassigned active matter").await;
+            store::test_support::seed_signed_onboarding(&db, stranger.id, lawyer).await;
             let deadline = |title: Option<&str>,
                             due_at: &str,
                             role: &str,
@@ -2487,7 +2504,7 @@ pub(super) mod tests {
                     proposal_id
                 )]
             );
-            assert_eq!(view.matters.len(), 2);
+            assert_eq!(view.matters, [(matter.code.clone(), matter.name.clone())]);
             assert_eq!(view.matter_rows.len(), 2);
             assert!(view.shell_person.is_some());
             let old = view
