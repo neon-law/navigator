@@ -3071,6 +3071,23 @@ async fn a_message_note_survives_filing_and_stays_out_of_messages_and_communicat
         .await
         .unwrap();
         assert_eq!(copies, 0);
+        sqlx::query(
+            "UPDATE person_project_role SET participation = 'client', is_lawyer_dri = false
+             WHERE person_id = $1 AND project_id = $2",
+        )
+        .bind(f.lawyer)
+        .bind(f.project)
+        .execute(f.pg.pool())
+        .await
+        .unwrap();
+        assert!(matches!(
+            notes::list(&f.db, f.lawyer, first.conversation_id).await,
+            Err(InboxError::Denied)
+        ));
+        assert!(matches!(
+            notes::add(&f.db, f.lawyer, &note(first.message_id, body)).await,
+            Err(InboxError::Denied)
+        ));
     })
     .await;
 }

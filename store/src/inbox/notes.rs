@@ -8,6 +8,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::{inbox_authority, InboxError};
+use crate::access::{matter_viewer, MatterViewer};
 use crate::application_store::ApplicationStore;
 use crate::persons::Role;
 use crate::postgres::inbox::{conversation_by_id_on, require_mailbox_access_on};
@@ -118,7 +119,8 @@ async fn read(conversation: Uuid, id: Option<Uuid>) -> Result<Vec<MessageNote>, 
         .collect())
 }
 
-/// A shared mailbox admits its roster and an unfiled Firm Conversation admits intake. Filing adds Project access.
+/// A shared mailbox admits its roster and an unfiled Firm Conversation admits intake. Filing requires a firm-side
+/// place on the Project: a lawyer who is the client on their own matter reads it as a client.
 async fn authorize(
     db: &ApplicationStore,
     actor: Uuid,
@@ -132,7 +134,12 @@ async fn authorize(
         .ok_or(InboxError::NotFound)?;
     let allowed = person.role != Role::Client
         && match found.project_id {
-            Some(project) => super::sees_project(db, actor, person.role, project).await?,
+            Some(project) => matter_viewer(db, Some(actor), person.role, project)
+                .await
+                .map_err(InboxError::Db)?
+                .is_some_and(|viewer| {
+                    !matches!(viewer, MatterViewer::Client | MatterViewer::ClientDri)
+                }),
             None if found.mailbox_id.is_some() || person.role == Role::Owner => true,
             None => crate::firm_membership_records::reaches_intake(actor, found.firm_id)
                 .await
