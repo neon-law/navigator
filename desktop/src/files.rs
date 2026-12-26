@@ -36,6 +36,10 @@ fn includes_file_path(path: &Path, directory: bool) -> bool {
     }
 }
 
+fn visible_name(name: &[u8]) -> bool {
+    !matches!(name, b"." | b".." | b".git" | b".jj" | b".DS_Store")
+}
+
 fn outside_view() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
@@ -116,31 +120,44 @@ impl Workspace {
     }
 
     pub fn entries(&self, path: &Path) -> io::Result<Vec<Entry>> {
-        match path.components().count() {
-            0 => {
-                let mut projects = self.read_entries(path)?;
-                projects.retain(|entry| {
-                    entry.directory
-                        && self
-                            .project_entries(&entry.path)
-                            .is_ok_and(|items| !items.is_empty())
-                });
-                Ok(projects)
-            }
-            1 => self.project_entries(path),
-            _ if includes_file_path(path, true) => {
-                let mut entries = self.read_entries(path)?;
-                entries.retain(|entry| includes_file_path(&entry.path, entry.directory));
-                Ok(entries)
-            }
-            _ => Err(outside_view()),
+        let depth = path.components().count();
+        if depth > 1 && !includes_file_path(path, true) {
+            return Err(outside_view());
         }
+        let mut entries = self.visible_children(path)?;
+        entries.retain(|entry| !entry.directory || self.contains_file(&entry.path));
+        Ok(entries)
     }
 
-    fn project_entries(&self, project: &Path) -> io::Result<Vec<Entry>> {
-        let mut entries = self.read_entries(project)?;
-        entries.retain(|entry| includes_file_path(&entry.path, entry.directory));
+    fn visible_children(&self, path: &Path) -> io::Result<Vec<Entry>> {
+        let mut entries = self.read_entries(path)?;
+        entries.retain(|entry| {
+            if path.as_os_str().is_empty() {
+                entry.directory
+            } else {
+                includes_file_path(&entry.path, entry.directory)
+            }
+        });
         Ok(entries)
+    }
+
+    fn contains_file(&self, path: &Path) -> bool {
+        let mut pending = vec![path.to_owned()];
+        while let Some(folder) = pending.pop() {
+            match self.visible_children(&folder) {
+                Ok(entries) => {
+                    for entry in entries {
+                        if !entry.directory {
+                            return true;
+                        }
+                        pending.push(entry.path);
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return true,
+                Err(_) => {}
+            }
+        }
+        false
     }
 
     fn read_entries(&self, path: &Path) -> io::Result<Vec<Entry>> {
@@ -149,10 +166,7 @@ impl Workspace {
         for entry in Dir::read_from(&folder)? {
             let entry = entry?;
             let name = entry.file_name();
-            if matches!(
-                name.to_bytes(),
-                b"." | b".." | b".git" | b".jj" | b".DS_Store"
-            ) {
+            if !visible_name(name.to_bytes()) {
                 continue;
             }
             let kind = file_kind(&folder, name, entry.file_type())?;
@@ -240,18 +254,27 @@ impl Workspace {
 mod tests {
     use super::*;
     use std::fs;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{symlink, PermissionsExt};
 
     #[test]
     fn files_only_lists_and_previews_project_documents_drafts_and_readme() {
         let root = tempfile::tempdir().unwrap();
         let sample = root.path().join("sample");
-        for folder in ["documents/mail", "drafts", "mail", "notes", ".git"] {
+        for folder in [
+            "documents/mail",
+            "documents/empty/nested",
+            "documents/visible/nested",
+            "drafts",
+            "mail",
+            "notes",
+            ".git",
+        ] {
             fs::create_dir_all(sample.join(folder)).unwrap();
         }
         for (path, body) in [
             ("README.md", "Hello\n"),
             ("documents/outline.md", "An outline"),
+            ("documents/visible/nested/example.txt", "A nested file"),
             ("drafts/letter.md", "A draft"),
             ("mail/message.eml", "A saved message"),
             ("documents/mail/older.eml", "An older saved message"),
@@ -260,7 +283,15 @@ mod tests {
         ] {
             fs::write(sample.join(path), body).unwrap();
         }
-        fs::create_dir(root.path().join("other")).unwrap();
+        fs::create_dir_all(root.path().join("other/drafts/empty")).unwrap();
+        fs::create_dir_all(root.path().join("other/documents/mail")).unwrap();
+        fs::write(root.path().join("other/documents/mail/message.eml"), "Mail").unwrap();
+        fs::write(sample.join("documents/empty/nested/.DS_Store"), "Metadata").unwrap();
+        symlink(
+            "../../outline.md",
+            sample.join("documents/empty/nested/link"),
+        )
+        .unwrap();
         fs::write(root.path().join("README.md"), "Outside a checkout").unwrap();
 
         let workspace = Workspace::open(root.path()).unwrap();
@@ -274,7 +305,9 @@ mod tests {
         };
         assert_eq!(names(""), ["sample"]);
         assert_eq!(names("sample"), ["documents", "drafts", "README.md"]);
-        assert_eq!(names("sample/documents"), ["outline.md"]);
+        assert_eq!(names("sample/documents"), ["visible", "outline.md"]);
+        assert_eq!(names("sample/documents/visible"), ["nested"]);
+        assert_eq!(names("sample/documents/visible/nested"), ["example.txt"]);
         assert_eq!(
             workspace.preview(Path::new("sample/README.md")).unwrap(),
             Preview::Text("Hello\n".into())
@@ -301,6 +334,7 @@ mod tests {
         let root = outside.path().join("workspace");
         let sample = root.join("sample");
         fs::create_dir_all(sample.join("documents")).unwrap();
+        fs::write(sample.join("documents/inside.txt"), "inside").unwrap();
         fs::write(outside.path().join("outside.txt"), "outside").unwrap();
         fs::write(sample.join("README.md"), "inside").unwrap();
         symlink(&root, outside.path().join("linked-root")).unwrap();
@@ -320,7 +354,8 @@ mod tests {
         );
 
         let entries = workspace.entries(Path::new("sample")).unwrap();
-        fs::remove_dir(sample.join("documents")).unwrap();
+        fs::remove_dir_all(sample.join("documents")).unwrap();
+        assert!(!workspace.contains_file(&entries[0].path));
         fs::remove_file(sample.join("README.md")).unwrap();
         symlink(outside.path(), sample.join("documents")).unwrap();
         symlink(outside.path().join("outside.txt"), sample.join("README.md")).unwrap();
@@ -330,6 +365,24 @@ mod tests {
             .is_err());
         assert!(workspace.preview(&entries[1].path).is_err());
         assert!(workspace.entries(Path::new("")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_folder_stays_visible_and_reports_the_error_when_opened() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("sample/documents");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("example.txt"), "Text").unwrap();
+        let workspace = Workspace::open(root.path()).unwrap();
+        let original_permissions = fs::metadata(&folder).unwrap().permissions();
+
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
+        let visible = workspace.entries(Path::new("sample"));
+        let opened = workspace.entries(Path::new("sample/documents"));
+        fs::set_permissions(folder, original_permissions).unwrap();
+
+        assert_eq!(visible.unwrap()[0].path, Path::new("sample/documents"));
+        assert_eq!(opened.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]
