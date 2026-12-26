@@ -2,7 +2,7 @@
 
 use std::ffi::{CStr, OsStr};
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -11,14 +11,20 @@ use rustix::fd::OwnedFd;
 use rustix::fs::{self, Dir, FileType, Mode, OFlags};
 
 const PREVIEW_LIMIT: u64 = 256 * 1024;
-const PDF_LIMIT: u64 = 256 * 1024 * 1024;
 const PDF_SIGNATURE: &[u8] = b"%PDF-";
+const MEDIA_HEADER_LIMIT: u64 = 1024;
 const DIR_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
 fn includes_file_path(path: &Path, directory: bool) -> bool {
+    if path
+        .components()
+        .any(|part| matches!(part, Component::Normal(name) if !visible_name(name.as_bytes())))
+    {
+        return false;
+    }
     let mut parts = path.components();
     let (Some(Component::Normal(_)), Some(Component::Normal(section))) =
         (parts.next(), parts.next())
@@ -34,6 +40,10 @@ fn includes_file_path(path: &Path, directory: bool) -> bool {
         Some("drafts") => directory || child.is_some(),
         _ => false,
     }
+}
+
+fn visible_name(name: &[u8]) -> bool {
+    !matches!(name, b"." | b".." | b".git" | b".jj" | b".DS_Store")
 }
 
 fn outside_view() -> io::Error {
@@ -67,8 +77,53 @@ pub struct Entry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Preview {
     Text(String),
-    /// The window loads the bytes through [`Workspace::pdf`].
+    Media(MediaKind),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaKind {
     Pdf,
+    Mp4,
+    QuickTime,
+    WebM,
+}
+
+impl MediaKind {
+    fn detect(path: &Path, header: &[u8]) -> Option<Self> {
+        if header.starts_with(PDF_SIGNATURE) {
+            return Some(Self::Pdf);
+        }
+        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+        match (extension.as_str(), header.get(4..8)) {
+            ("pdf", _)
+                if header
+                    .windows(PDF_SIGNATURE.len())
+                    .any(|part| part == PDF_SIGNATURE) =>
+            {
+                Some(Self::Pdf)
+            }
+            ("mp4" | "m4v", Some(b"ftyp" | b"moov" | b"mdat")) => Some(Self::Mp4),
+            ("mov", Some(b"ftyp" | b"moov" | b"mdat" | b"wide")) => Some(Self::QuickTime),
+            ("webm", _) if header.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) => Some(Self::WebM),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn content_type(self) -> &'static str {
+        match self {
+            Self::Pdf => "application/pdf",
+            Self::Mp4 => "video/mp4",
+            Self::QuickTime => "video/quicktime",
+            Self::WebM => "video/webm",
+        }
+    }
+}
+
+fn media_header(file: &mut File) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.take(MEDIA_HEADER_LIMIT).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 fn invalid_data(message: &str) -> io::Error {
@@ -116,31 +171,44 @@ impl Workspace {
     }
 
     pub fn entries(&self, path: &Path) -> io::Result<Vec<Entry>> {
-        match path.components().count() {
-            0 => {
-                let mut projects = self.read_entries(path)?;
-                projects.retain(|entry| {
-                    entry.directory
-                        && self
-                            .project_entries(&entry.path)
-                            .is_ok_and(|items| !items.is_empty())
-                });
-                Ok(projects)
-            }
-            1 => self.project_entries(path),
-            _ if includes_file_path(path, true) => {
-                let mut entries = self.read_entries(path)?;
-                entries.retain(|entry| includes_file_path(&entry.path, entry.directory));
-                Ok(entries)
-            }
-            _ => Err(outside_view()),
+        let depth = path.components().count();
+        if depth > 1 && !includes_file_path(path, true) {
+            return Err(outside_view());
         }
+        let mut entries = self.visible_children(path)?;
+        entries.retain(|entry| !entry.directory || self.contains_file(&entry.path));
+        Ok(entries)
     }
 
-    fn project_entries(&self, project: &Path) -> io::Result<Vec<Entry>> {
-        let mut entries = self.read_entries(project)?;
-        entries.retain(|entry| includes_file_path(&entry.path, entry.directory));
+    fn visible_children(&self, path: &Path) -> io::Result<Vec<Entry>> {
+        let mut entries = self.read_entries(path)?;
+        entries.retain(|entry| {
+            if path.as_os_str().is_empty() {
+                entry.directory
+            } else {
+                includes_file_path(&entry.path, entry.directory)
+            }
+        });
         Ok(entries)
+    }
+
+    fn contains_file(&self, path: &Path) -> bool {
+        let mut pending = vec![path.to_owned()];
+        while let Some(folder) = pending.pop() {
+            match self.visible_children(&folder) {
+                Ok(entries) => {
+                    for entry in entries {
+                        if !entry.directory {
+                            return true;
+                        }
+                        pending.push(entry.path);
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return true,
+                Err(_) => {}
+            }
+        }
+        false
     }
 
     fn read_entries(&self, path: &Path) -> io::Result<Vec<Entry>> {
@@ -149,10 +217,7 @@ impl Workspace {
         for entry in Dir::read_from(&folder)? {
             let entry = entry?;
             let name = entry.file_name();
-            if matches!(
-                name.to_bytes(),
-                b"." | b".." | b".git" | b".jj" | b".DS_Store"
-            ) {
+            if !visible_name(name.to_bytes()) {
                 continue;
             }
             let kind = file_kind(&folder, name, entry.file_type())?;
@@ -202,13 +267,13 @@ impl Workspace {
     }
 
     pub fn preview(&self, path: &Path) -> io::Result<Preview> {
-        let mut bytes = Vec::new();
-        self.file(path)?
-            .take(PREVIEW_LIMIT + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.starts_with(PDF_SIGNATURE) {
-            return Ok(Preview::Pdf);
+        let mut file = self.file(path)?;
+        let mut bytes = media_header(&mut file)?;
+        if let Some(kind) = MediaKind::detect(path, &bytes) {
+            return Ok(Preview::Media(kind));
         }
+        file.take(PREVIEW_LIMIT + 1 - bytes.len() as u64)
+            .read_to_end(&mut bytes)?;
         if bytes.len() as u64 > PREVIEW_LIMIT {
             return Err(invalid_data("This file exceeds the 256 KiB preview limit"));
         }
@@ -220,19 +285,13 @@ impl Workspace {
             .map_err(|_| invalid_data("This file is not UTF-8 text"))
     }
 
-    /// The bytes of a PDF the preview can show.
-    pub fn pdf(&self, path: &Path) -> io::Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        self.file(path)?
-            .take(PDF_LIMIT + 1)
-            .read_to_end(&mut bytes)?;
-        if !bytes.starts_with(PDF_SIGNATURE) {
-            return Err(invalid_data("This file is not a PDF"));
-        }
-        if bytes.len() as u64 > PDF_LIMIT {
-            return Err(invalid_data("This PDF exceeds the 256 MiB preview limit"));
-        }
-        Ok(bytes)
+    /// Open a PDF or video from the Files view, positioned at its start.
+    pub fn media(&self, path: &Path) -> io::Result<(File, MediaKind)> {
+        let mut file = self.file(path)?;
+        let kind = MediaKind::detect(path, &media_header(&mut file)?)
+            .ok_or_else(|| invalid_data("This file is not a supported PDF or video"))?;
+        file.rewind()?;
+        Ok((file, kind))
     }
 }
 
@@ -240,18 +299,27 @@ impl Workspace {
 mod tests {
     use super::*;
     use std::fs;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{symlink, PermissionsExt};
 
     #[test]
     fn files_only_lists_and_previews_project_documents_drafts_and_readme() {
         let root = tempfile::tempdir().unwrap();
         let sample = root.path().join("sample");
-        for folder in ["documents/mail", "drafts", "mail", "notes", ".git"] {
+        for folder in [
+            "documents/mail",
+            "documents/empty/nested",
+            "documents/visible/nested",
+            "drafts",
+            "mail",
+            "notes",
+            ".git",
+        ] {
             fs::create_dir_all(sample.join(folder)).unwrap();
         }
         for (path, body) in [
             ("README.md", "Hello\n"),
             ("documents/outline.md", "An outline"),
+            ("documents/visible/nested/example.txt", "A nested file"),
             ("drafts/letter.md", "A draft"),
             ("mail/message.eml", "A saved message"),
             ("documents/mail/older.eml", "An older saved message"),
@@ -260,7 +328,15 @@ mod tests {
         ] {
             fs::write(sample.join(path), body).unwrap();
         }
-        fs::create_dir(root.path().join("other")).unwrap();
+        fs::create_dir_all(root.path().join("other/drafts/empty")).unwrap();
+        fs::create_dir_all(root.path().join("other/documents/mail")).unwrap();
+        fs::write(root.path().join("other/documents/mail/message.eml"), "Mail").unwrap();
+        fs::write(sample.join("documents/empty/nested/.DS_Store"), "Metadata").unwrap();
+        symlink(
+            "../../outline.md",
+            sample.join("documents/empty/nested/link"),
+        )
+        .unwrap();
         fs::write(root.path().join("README.md"), "Outside a checkout").unwrap();
 
         let workspace = Workspace::open(root.path()).unwrap();
@@ -274,7 +350,9 @@ mod tests {
         };
         assert_eq!(names(""), ["sample"]);
         assert_eq!(names("sample"), ["documents", "drafts", "README.md"]);
-        assert_eq!(names("sample/documents"), ["outline.md"]);
+        assert_eq!(names("sample/documents"), ["visible", "outline.md"]);
+        assert_eq!(names("sample/documents/visible"), ["nested"]);
+        assert_eq!(names("sample/documents/visible/nested"), ["example.txt"]);
         assert_eq!(
             workspace.preview(Path::new("sample/README.md")).unwrap(),
             Preview::Text("Hello\n".into())
@@ -301,6 +379,7 @@ mod tests {
         let root = outside.path().join("workspace");
         let sample = root.join("sample");
         fs::create_dir_all(sample.join("documents")).unwrap();
+        fs::write(sample.join("documents/inside.txt"), "inside").unwrap();
         fs::write(outside.path().join("outside.txt"), "outside").unwrap();
         fs::write(sample.join("README.md"), "inside").unwrap();
         symlink(&root, outside.path().join("linked-root")).unwrap();
@@ -320,7 +399,8 @@ mod tests {
         );
 
         let entries = workspace.entries(Path::new("sample")).unwrap();
-        fs::remove_dir(sample.join("documents")).unwrap();
+        fs::remove_dir_all(sample.join("documents")).unwrap();
+        assert!(!workspace.contains_file(&entries[0].path));
         fs::remove_file(sample.join("README.md")).unwrap();
         symlink(outside.path(), sample.join("documents")).unwrap();
         symlink(outside.path().join("outside.txt"), sample.join("README.md")).unwrap();
@@ -330,6 +410,24 @@ mod tests {
             .is_err());
         assert!(workspace.preview(&entries[1].path).is_err());
         assert!(workspace.entries(Path::new("")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_folder_stays_visible_and_reports_the_error_when_opened() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("sample/documents");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("example.txt"), "Text").unwrap();
+        let workspace = Workspace::open(root.path()).unwrap();
+        let original_permissions = fs::metadata(&folder).unwrap().permissions();
+
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
+        let visible = workspace.entries(Path::new("sample"));
+        let opened = workspace.entries(Path::new("sample/documents"));
+        fs::set_permissions(folder, original_permissions).unwrap();
+
+        assert_eq!(visible.unwrap()[0].path, Path::new("sample/documents"));
+        assert_eq!(opened.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]
@@ -395,9 +493,10 @@ mod tests {
         let sample = root.path().join("sample");
         fs::create_dir_all(sample.join("documents")).unwrap();
         fs::create_dir_all(sample.join("notes")).unwrap();
-        let mut body = b"%PDF-1.7\n\0".to_vec();
+        let mut body = b"\x00\n%PDF-1.7\n\0".to_vec();
         body.resize(usize::try_from(PREVIEW_LIMIT).unwrap() + 1, 0xff);
         fs::write(sample.join("documents/letter.pdf"), &body).unwrap();
+        fs::write(sample.join("documents/no-extension"), b"%PDF-1.7\n").unwrap();
         fs::write(sample.join("documents/text.pdf"), "text").unwrap();
         fs::write(sample.join("notes/private.pdf"), &body).unwrap();
         symlink(
@@ -405,23 +504,81 @@ mod tests {
             sample.join("documents/link.pdf"),
         )
         .unwrap();
-        let huge = File::create(sample.join("documents/huge.pdf")).unwrap();
-        io::Write::write_all(&mut &huge, PDF_SIGNATURE).unwrap();
-        huge.set_len(PDF_LIMIT + 1).unwrap();
+        fs::create_dir(sample.join("documents/.jj")).unwrap();
+        fs::write(sample.join("documents/.jj/hidden.pdf"), &body).unwrap();
 
         let workspace = Workspace::open(root.path()).unwrap();
         let letter = Path::new("sample/documents/letter.pdf");
-        assert_eq!(workspace.preview(letter).unwrap(), Preview::Pdf);
-        assert_eq!(workspace.pdf(letter).unwrap(), body);
+        assert_eq!(
+            workspace.preview(letter).unwrap(),
+            Preview::Media(MediaKind::Pdf)
+        );
+        let (mut file, kind) = workspace.media(letter).unwrap();
+        let mut contents = Vec::new();
+        file.read_to_end(&mut contents).unwrap();
+        assert_eq!(kind, MediaKind::Pdf);
+        assert_eq!(kind.content_type(), "application/pdf");
+        assert_eq!(contents, body);
+        assert_eq!(
+            workspace
+                .preview(Path::new("sample/documents/no-extension"))
+                .unwrap(),
+            Preview::Media(MediaKind::Pdf)
+        );
         for path in [
             "documents/text.pdf",
             "documents/link.pdf",
-            "documents/huge.pdf",
+            "documents/.jj/hidden.pdf",
             "notes/private.pdf",
         ] {
             let path = Path::new("sample").join(path);
-            assert!(workspace.pdf(&path).is_err(), "{path:?}");
+            assert!(workspace.media(&path).is_err(), "{path:?}");
         }
+    }
+
+    #[test]
+    fn common_videos_do_not_use_the_text_preview_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let docs = root.path().join("sample/documents");
+        fs::create_dir_all(&docs).unwrap();
+        let workspace = Workspace::open(root.path()).unwrap();
+        for (name, header, kind, content_type) in [
+            (
+                "clip.mp4",
+                b"\0\0\0\x18ftyp".as_slice(),
+                MediaKind::Mp4,
+                "video/mp4",
+            ),
+            (
+                "clip.MOV",
+                b"\0\0\0\x08wide".as_slice(),
+                MediaKind::QuickTime,
+                "video/quicktime",
+            ),
+            (
+                "clip.webm",
+                b"\x1a\x45\xdf\xa3".as_slice(),
+                MediaKind::WebM,
+                "video/webm",
+            ),
+        ] {
+            let file = File::create(docs.join(name)).unwrap();
+            io::Write::write_all(&mut &file, header).unwrap();
+            file.set_len(PREVIEW_LIMIT + 1).unwrap();
+            let path = Path::new("sample/documents").join(name);
+            assert_eq!(workspace.preview(&path).unwrap(), Preview::Media(kind));
+            assert_eq!(
+                workspace.media(&path).unwrap().1.content_type(),
+                content_type
+            );
+        }
+        fs::write(docs.join("fake.mp4"), "Just text").unwrap();
+        let fake = Path::new("sample/documents/fake.mp4");
+        assert_eq!(
+            workspace.preview(fake).unwrap(),
+            Preview::Text("Just text".into())
+        );
+        assert!(workspace.media(fake).is_err());
     }
 
     #[test]

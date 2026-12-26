@@ -1458,8 +1458,10 @@ sync. It asks for a site only when the folder has no checkouts. In **Sync**, sel
 view shows the last successful sync and recent checkout and document pulls for the current session.
 `scripts/bundle-mac-app.sh` builds `Navigator.app` with the CLI and app icon inside it.
 
-The **Files** view opens only `~/Navigator`. Each checkout shows its `documents/` folder, `README.md`, and `drafts/`
-folder. The Files view skips symbolic links and saved mail and offers read-only previews for UTF-8 text up to 256 KiB.
+The **Files** view opens `~/Navigator`. Each checkout shows `README.md` and folders under `documents/` and `drafts/`
+that contain visible files. The view skips symbolic links and saved mail. It offers read-only previews for PDFs, MP4,
+M4V, MOV and WebM videos, and UTF-8 text up to 256 KiB. Video playback depends on macOS codec support.
+
 Use the green window button to enter macOS full screen.
 
 The app opens on **Chats**. Switch views and back without losing the selected file, the expanded folders, or the
