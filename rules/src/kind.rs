@@ -113,6 +113,8 @@ pub enum Kind {
     /// A public workshop / teaching page under
     /// `web/content/workshops/`.
     Workshop,
+    /// A Markdown slide deck with separate speaker notes.
+    Presentation,
     /// An engineering intake notation under `templates/github/` — the
     /// questionnaire that gathers what a GitHub issue or pull request
     /// needs before it is opened, and the body that renders it.
@@ -242,7 +244,7 @@ pub enum Category {
     Filing,
     /// Court paper filed with a court.
     CourtPaper,
-    /// A public content page — never filed on a matter.
+    /// A public content page or a locally rendered presentation.
     Content,
     /// The engineering intake that opens a GitHub issue or pull request.
     Engineering,
@@ -315,6 +317,7 @@ impl Kind {
         Kind::Event,
         Kind::Post,
         Kind::Workshop,
+        Kind::Presentation,
         Kind::Github,
         Kind::Transcript,
         Kind::InboundContract,
@@ -364,6 +367,7 @@ impl Kind {
             Kind::Event => "event",
             Kind::Post => "post",
             Kind::Workshop => "workshop",
+            Kind::Presentation => "presentation",
             Kind::Github => "github",
             Kind::Transcript => "transcript",
             Kind::InboundContract => "inbound_contract",
@@ -417,6 +421,7 @@ impl Kind {
             Kind::Event => "A public event page (web/content/events/)",
             Kind::Post => "A published blog post (web/content/blog/)",
             Kind::Workshop => "A public workshop / teaching page (web/content/workshops/)",
+            Kind::Presentation => "A Markdown slide deck with separate speaker notes",
             Kind::Github => {
                 "An engineering intake notation that opens a GitHub issue or pull request \
                  (templates/github/)"
@@ -521,6 +526,7 @@ impl Kind {
             | Kind::Event
             | Kind::Post
             | Kind::Workshop
+            | Kind::Presentation
             | Kind::Github
             | Kind::Transcript
             | Kind::InboundContract
@@ -583,6 +589,7 @@ impl Kind {
             | Kind::Event
             | Kind::Post
             | Kind::Workshop
+            | Kind::Presentation
             | Kind::Github
             | Kind::Transcript
             | Kind::InboundContract
@@ -755,6 +762,7 @@ impl Kind {
             | Kind::Event
             | Kind::Post
             | Kind::Workshop
+            | Kind::Presentation
             | Kind::Github
             | Kind::Transcript
             | Kind::InboundContract
@@ -816,8 +824,8 @@ impl Kind {
             Kind::Filing => Category::Filing,
             // Court paper, calibrated to a jurisdiction's own geometry.
             Kind::Pleading | Kind::Declaration | Kind::Affidavit => Category::CourtPaper,
-            // Public content pages, never filed on a matter.
-            Kind::Event | Kind::Post | Kind::Workshop => Category::Content,
+            // Content pages and local presentations.
+            Kind::Event | Kind::Post | Kind::Workshop | Kind::Presentation => Category::Content,
             // The engineering intake — borrows the questionnaire grammar but
             // is not a legal instrument.
             Kind::Github => Category::Engineering,
@@ -930,6 +938,7 @@ impl Kind {
                 | Kind::Event
                 | Kind::Post
                 | Kind::Workshop
+                | Kind::Presentation
                 | Kind::Github => true,
                 Kind::ReviewQueueWorkbench
                 | Kind::VerifierSplitView
@@ -991,6 +1000,7 @@ impl Kind {
                 Kind::Event
                 | Kind::Post
                 | Kind::Workshop
+                | Kind::Presentation
                 | Kind::Github
                 | Kind::ReviewQueueWorkbench
                 | Kind::VerifierSplitView
@@ -1064,6 +1074,7 @@ pub const VALID: &[&str] = &[
     "event",
     "post",
     "workshop",
+    "presentation",
     "github",
 ];
 
