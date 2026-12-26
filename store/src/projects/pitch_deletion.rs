@@ -432,4 +432,79 @@ mod tests {
             assert_eq!(events, ["created", "deleted"]);
         }).await;
     }
+
+    #[tokio::test]
+    async fn closed_pitch_with_working_log_refuses_deletion_and_keeps_log() {
+        crate::test_support::with_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let pg = PostgresDb::application().await.unwrap();
+            let (firm, _) =
+                crate::test_support::seed_firm_with_new_brand(&db, "synthetic-wl-pitch").await;
+            let project =
+                crate::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic WL pitch")
+                    .await;
+            let actor = crate::persons::create(
+                &db,
+                &crate::persons::NewPerson::with_role(
+                    "Pitch Lawyer",
+                    "pitch-wl-lawyer@example.test",
+                    crate::persons::Role::Lawyer,
+                ),
+            )
+            .await
+            .unwrap()
+            .id;
+            sqlx::query("UPDATE person SET is_admitted = true WHERE id = $1")
+                .bind(actor)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            crate::projects::add_participation(&db, project.id, actor, "lawyer")
+                .await
+                .unwrap();
+            let closed_at = "2026-11-01T12:00:00Z";
+            sqlx::query(
+                "UPDATE project SET status='closed', closed_at=$2, closure_reason='pitch_withdrawn'
+                 WHERE id=$1",
+            )
+            .bind(project.id)
+            .bind(closed_at)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+
+            let entry = crate::working_log::append(
+                &pg,
+                project.id,
+                Some(actor),
+                "Privileged pitch session log that must survive deletion attempts.",
+            )
+            .await
+            .unwrap();
+
+            // Both the command guard and the database FK refuse pitch deletion clearly.
+            let command_refusal = delete_closed_pitch(&db, project.id, actor, None)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(command_refusal, ProjectCommandError::Referenced(ref r) if r == "working_log"),
+                "expected Referenced(\"working_log\"), got {command_refusal:?}"
+            );
+            let db_refusal = delete_on(&pg, project.id, actor, None).await.unwrap_err();
+            assert!(
+                matches!(db_refusal, ProjectCommandError::Referenced(ref r) if r == "working_log"),
+                "expected DB FK Referenced(\"working_log\"), got {db_refusal:?}"
+            );
+
+            // Both the Project row and the privileged Working Log entry remain intact.
+            assert!(crate::working_log::exists_for_project(&db, project.id)
+                .await
+                .unwrap());
+            let entries = crate::working_log::latest(&pg, project.id, None)
+                .await
+                .unwrap();
+            assert_eq!(entries, vec![entry]);
+        })
+        .await;
+    }
 }

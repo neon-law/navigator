@@ -5542,6 +5542,51 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/{id}/working-log": {
+          "get": {
+            "summary": "Read a Project's Working Log",
+            "description": "Read the append-only, privileged, firm-internal Working Log for a Project, newest entry first. Pass ?last=N to return only the newest N entries. Authorization: lawyer tier and firm-side Project participation; clients are forbidden (403) and non-participants receive 404.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+              { "name": "last", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 1 } }
+            ],
+            "responses": {
+              "200": { "description": "Working Log entries, newest first", "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object" } } } } },
+              "400": { "description": "Invalid limit parameter", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "401": { "description": "No authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "403": { "description": "Lawyer session required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "404": { "description": "No such Project, or the caller does not participate firm-side", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+            }
+          },
+          "post": {
+            "summary": "Prepend a Working Log entry",
+            "description": "Append an immutable, privileged, firm-internal entry to a Project's Working Log. There is no edit or delete path; corrections are recorded as new entries.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "requestBody": {
+              "required": true,
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "required": ["body"],
+                    "properties": {
+                      "body": { "type": "string" }
+                    }
+                  }
+                }
+              }
+            },
+            "responses": {
+              "201": { "description": "The stored Working Log entry", "content": { "application/json": { "schema": { "type": "object" } } } },
+              "400": { "description": "The entry body is empty", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "401": { "description": "No authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "403": { "description": "Lawyer session required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "404": { "description": "No such Project, or the caller does not participate firm-side", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+            }
+          }
+        },
         "/app/api/projects/{id}/communications": {
           "get": {
             "summary": "List a Project's communications",

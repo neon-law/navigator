@@ -1386,6 +1386,20 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "working_log",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "working_log_sequence_seq",
+        "kind": "sequence",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "project_billing_cycle",
         "kind": "table",
         "accessible": true

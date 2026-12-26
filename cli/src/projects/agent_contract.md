@@ -152,6 +152,13 @@ the gap in the private matter handoff.
     messages; flag stale ones), Open items.
   * One fact per line, absolute dates with a time zone. Cite message ids, replay keys, and PR numbers; do not retell.
   * When the work lands, log what belongs in the record as a Navigator Communication, then delete the note.
+* Working log: a prepend-only, privileged, firm-internal session log stored in Navigator for this Project and never
+  visible to the client.
+  * At session start, read the newest entry with `navigator project log show --last 1` (or `--last N` for more history).
+  * Before ending a session, write the entry to a git-ignored file under `notes/` and prepend it with
+    `navigator project log add --body-file <path>`. Include the session timeline, decisions the lawyer made and what
+    they mean, and a "next session starts here" list.
+  * Entries are append-only — never edited or deleted; record a correction as a new entry above.
 
 ## Final documents only
 

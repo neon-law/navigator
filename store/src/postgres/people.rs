@@ -969,6 +969,11 @@ async fn merge_rows_with_actor(
     );
     links.sort();
     links.dedup();
+    sqlx::query("SELECT set_config('navigator.merging_person', $1, true)")
+        .bind(drop_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(database)?;
     for (table, column) in links {
         sqlx::query(AssertSqlSafe(format!(
             "UPDATE {table} SET {column} = $1 WHERE {column} = $2"

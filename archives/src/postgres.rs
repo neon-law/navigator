@@ -296,6 +296,7 @@ pub const POSTGRES_TABLES: &[&str] = &[
     "project_task_calendar_opt_out",
     "project_calendar_event_link",
     "project_task_reminders",
+    "working_log",
 ];
 
 /// Rows read per cursor fetch and written per Parquet row group.
