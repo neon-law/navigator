@@ -808,14 +808,13 @@ date, and any acknowledgement or response. Keep supporting documents in private 
 This record shows what you requested and what the recipient said it did. Follow-up starts from that record, including
 when the same information appears again.
 
-### In beta: $50 a month once enrollment opens
+### Joining the beta
 
 ![A legal service counter separates a coin jar from filing papers](img/delete-your-data/art-32.png)
 
 ---
 
-Signals is in beta and will cost $50 a month. Joining the beta list takes no payment and does not start monitoring.
-Enrollment is not open yet.
+Joining the beta list takes no payment and does not start monitoring. Enrollment is not open yet.
 
 ### Thanks for attending! BSidesPDX CTF key #1
 

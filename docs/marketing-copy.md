@@ -289,7 +289,7 @@ Using the public catalog does not create an attorney-client relationship.
 Neon's homepage **Contact Guieb Shook** link and footer **Contact** link go to the firm's website. The `/contact` path
 permanently redirects there. The shared footer names Navigator at `/`, and `/navigator` answers a 301 to `/`. The
 separate Legal Aid page offers hosted Navigator to legal aid organizations and links the Using and Operating Navigator
-workshops.
+workshops. Neon's pages and talks publish no prices; Signals and the practice Brands carry the Firm's priced services.
 
 The `/services` and `/business` paths redirect permanently to `/` . The `/disputes` route returns 404. The business
 template inventory is documented in [business notations](business-notations.md).
