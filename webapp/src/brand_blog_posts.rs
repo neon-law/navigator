@@ -307,13 +307,9 @@ async fn social_calendar_page() -> Result<BlogCatalogPage, ServerFnError> {
 async fn blog_post_show_page() -> Result<BlogCatalogPage, ServerFnError> {
     use axum::extract::Path;
     use dioxus_fullstack_core::FullstackContext;
-    let id = FullstackContext::extract::<Path<uuid::Uuid>, _>().await;
-    let Path(id) = match id {
-        Ok(id) => id,
-        Err(_) => {
-            FullstackContext::commit_http_status(axum::http::StatusCode::NOT_FOUND, None);
-            return Ok(BlogCatalogPage::default());
-        }
+    let Ok(Path(id)) = FullstackContext::extract::<Path<uuid::Uuid>, _>().await else {
+        FullstackContext::commit_http_status(axum::http::StatusCode::NOT_FOUND, None);
+        return Ok(BlogCatalogPage::default());
     };
     load_blog_catalog(CatalogScope::Post(id)).await
 }
