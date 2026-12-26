@@ -1478,6 +1478,7 @@ development with no `.env`; add only the sandbox values you actually intend to o
 | Web port | `NAVIGATOR_KIND_WEB_PORT` | `3001` |
 | PostgreSQL host port | `NAVIGATOR_KIND_POSTGRES_PORT` | `15432` |
 | `delete-your-data` web port | `NAVIGATOR_LOCAL_DELETE_YOUR_DATA_PORT` | `3011`; bound alongside `PORT` |
+| Neon Law web port | `NAVIGATOR_LOCAL_NEON_PORT` | `PORT`; unset it to preview Navigator there |
 | Documents key | `NAVIGATOR_SEAWEEDFS_ACCESS_KEY` | runtime-generated lane key |
 | Documents secret | `NAVIGATOR_SEAWEEDFS_SECRET_KEY` | runtime-generated lane key |
 | Assets key | `NAVIGATOR_SEAWEEDFS_ASSETS_ACCESS_KEY` | runtime-generated lane key |

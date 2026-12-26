@@ -184,6 +184,15 @@ fn delete_your_data_port_env_var() -> &'static str {
         .expect("DeleteYourData is a registered non-default key and always has a local port var")
 }
 
+// The seeded sample matters wear Neon Law, and a client site lists only its own
+// Brand's matters, so the local web port serves Neon Law. Unset the variable
+// before `cargo run -p neon` to preview Navigator on that port instead.
+fn neon_port_env_var() -> &'static str {
+    views::brand::BrandKey::Neon
+        .local_port_env_var()
+        .expect("Neon Law is not the default key, so it has a local port var")
+}
+
 // The opt-in KIND Forgejo's browser origin; `ROOT_URL` and the host
 // port-forward `dev forgejo up` opens both use it.
 const DEFAULT_FORGEJO_HOST_PORT: u16 = 3300;
@@ -2477,6 +2486,7 @@ fn render_env_for(cfg: &KindConfig, db_name: &str, web_port: u16, root: &Path) -
             cfg.seaweedfs_s3_port.to_string(),
         ),
         ("NAVIGATOR_KIND_WEB_PORT", cfg.web_port.to_string()),
+        (neon_port_env_var(), web_port.to_string()),
         // The second bind port `portal::hosting::run` opens for
         // `BrandKey::DeleteYourData`, alongside `PORT` for the default
         // brand — see ENG-437 and `views::brand::BrandKey::local_port_env_var`.
@@ -3308,6 +3318,12 @@ mod tests {
         )));
         assert!(env.contains("NAVIGATOR_KIND_CLUSTER=navigator-task"));
         assert!(env.contains("NAVIGATOR_KIND_WEB_PORT=4001"));
+        let port = env.lines().find(|line| line.starts_with("PORT=")).unwrap();
+        assert!(env.contains(&format!(
+            "{}={}",
+            neon_port_env_var(),
+            &port["PORT=".len()..]
+        )));
         assert!(env.contains(&format!("{}=4011", delete_your_data_port_env_var())));
         assert!(env.contains(&format!(
             "NAVIGATOR_GIT_REPO_ROOT='{}'",

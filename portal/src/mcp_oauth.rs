@@ -777,15 +777,15 @@ async fn attach_firm_access(
             let brands = store::firms::brand_keys_for_firm(db, firm)
                 .await
                 .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
-            let staging = url::Url::parse(&o.issuer)
+            let deployment = url::Url::parse(&o.issuer)
                 .ok()
-                .and_then(|issuer| issuer.host_str().map(views::brand::is_staging_host))
+                .and_then(|issuer| issuer.host_str().map(str::to_owned))
                 .unwrap_or_default();
             let mut hosts: Vec<_> = views::brand::BrandKey::ALL
                 .iter()
                 .copied()
                 .filter(|key| key.is_live() && brands.iter().any(|brand| brand == key.as_str()))
-                .map(|key| format!("https://{}{FIRM_PATH}", key.environment_host(staging)))
+                .map(|key| format!("https://{}{FIRM_PATH}", key.environment_host(&deployment)))
                 .collect();
             hosts.dedup();
             return Err((

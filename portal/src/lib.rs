@@ -4184,7 +4184,7 @@ async fn sitemap_xml(
     if paths.contains("/blog") {
         match store::posts::published_for_brand(
             &state.application_store,
-            key.as_str(),
+            views::brand::BrandKey::content_key(key.as_str()),
             chrono::Utc::now(),
         )
         .await

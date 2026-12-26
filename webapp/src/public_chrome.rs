@@ -528,7 +528,7 @@ fn chrome_for(brand: &views::brand::SiteBrand, utility: Vec<ChromeNavLink>) -> P
         // rather than ever rendering a bare, unstamped line.
         navigator_version: crate::cli_release::release_version(),
         github_stars: crate::source_repository::known_stars(),
-        star_repo: views::brand::brand_key() == views::brand::BrandKey::Neon,
+        star_repo: views::brand::brand_key().serves_navigator_site(),
         tokens_href: crate::brand_style::brand_tokens_href(views::brand::brand_key().as_str()),
         companion_image: (views::brand::brand_key() == views::brand::BrandKey::Vesta)
             .then(|| views::assets::asset_url(views::assets::ASTER_BOARD_KEY)),
@@ -1266,7 +1266,7 @@ mod tests {
             let name = key.as_str();
 
             let notice = match key {
-                views::brand::BrandKey::Neon => "not a law firm",
+                key if key.serves_navigator_site() => "not a law firm",
                 _ => "attorney advertis",
             };
             assert!(
@@ -1302,8 +1302,8 @@ mod tests {
                 copyright.contains(publisher),
                 "{name}'s page names {publisher} as the publisher: {copyright}"
             );
-            if *key == views::brand::BrandKey::Neon {
-                // neonlaw.com is Neon Law IP LLC's site; the firm is named
+            if key.serves_navigator_site() {
+                // These are Neon Law IP LLC's sites; the firm is named
                 // only as the provider of legal services, never as publisher.
                 assert_eq!(publisher, "Neon Law IP LLC");
                 assert!(!copyright.contains("Guieb"), "{copyright}");

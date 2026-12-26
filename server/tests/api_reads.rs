@@ -288,11 +288,11 @@ async fn build_fixture() -> Fixture {
         ..portal::test_support::app_state(application_store.clone()).await
     };
     let storage = state.storage.clone();
+    let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
     Fixture {
         _repo_guard: repo_guard,
         storage,
-        app: server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR))
-            .layer(axum::Extension(pg)),
+        app: portal::test_support::on_neon_host(app).layer(axum::Extension(pg)),
         application_store,
         project_id: project.id,
         project_code: project.code.clone(),

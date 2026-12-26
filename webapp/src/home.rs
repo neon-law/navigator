@@ -355,7 +355,7 @@ async fn home_page_data() -> Result<HomePageView, ServerFnError> {
     } else {
         match store::testimonials::published_for_brand(
             &application_store,
-            &injected.brand_key,
+            views::brand::BrandKey::content_key(&injected.brand_key),
             if injected.brand_key == "vesta" {
                 None
             } else {
@@ -373,7 +373,7 @@ async fn home_page_data() -> Result<HomePageView, ServerFnError> {
     let video_posts = if injected.content.estate.is_some() {
         let posts = store::posts::published_for_brand(
             &application_store,
-            &injected.brand_key,
+            views::brand::BrandKey::content_key(&injected.brand_key),
             chrono::Utc::now(),
         )
         .await

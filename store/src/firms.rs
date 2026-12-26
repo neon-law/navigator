@@ -44,6 +44,7 @@ use crate::persons::Role;
 /// any key a `brand` row now names, runtime-created ones included.
 pub const CLOSED_BRAND_KEYS: &[&str] = &[
     "neon",
+    "navigator",
     "delete-your-data",
     "signals",
     "vesta",

@@ -223,7 +223,7 @@ pub struct ProfileView {
     #[serde(default)]
     pub logo: Option<crate::components::AppLogo>,
     /// Neon Law's own profile page, where the viewer's settings apply across
-    /// every brand. Empty on Neon's own host, which already is that page.
+    /// every brand. Empty on a Navigator site host, which already is that page.
     #[serde(default)]
     pub account_settings_href: String,
 }
@@ -232,7 +232,7 @@ pub struct ProfileView {
 /// request is already on it.
 #[cfg(feature = "server")]
 fn account_settings_href() -> String {
-    if views::brand::brand_key() == views::brand::BrandKey::Neon {
+    if views::brand::brand_key().serves_navigator_site() {
         return String::new();
     }
     let host = std::env::var("NAVIGATOR_PUBLIC_HOST").ok();

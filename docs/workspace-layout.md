@@ -25,8 +25,9 @@ Dioxus renders every page:
   `portal`, the CLI, and the workers.
 - `server/public` holds the stylesheets and the few vendored scripts that pages load directly.
 
-`neon` serves the firm at `www.guiebshook.com` in production and the sample-matter staging site at `www.neonlaw.com`.
-The binary serves exactly one face, so no runtime flag can point a deployment at another entity's public surface.
+`neon` serves the firm at `www.guiebshook.com` in production and the sample-matter staging site at `www.navigator.law`
+and `www.neonlaw.com`. The binary serves exactly one face, so no runtime flag can point a deployment at another entity's
+public surface.
 
 A brand crate owns that face outright: its marketing copy (the English catalog under `locales/en/<brand-key>/`), its
 page compositions, and its path table all live in the crate whose binary publishes them. See

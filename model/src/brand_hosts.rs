@@ -1,5 +1,7 @@
 //! Public hosted Brand domains and their release tier.
 
+/// Navigator itself: the base Brand, on the staging tier beside Neon Law.
+pub const NAVIGATOR: (&str, &str) = ("navigator.law", "www.navigator.law");
 pub const NEON: (&str, &str) = ("neonlaw.com", "www.neonlaw.com");
 pub const GUIEB_SHOOK: (&str, &str) = ("guiebshook.com", "www.guiebshook.com");
 pub const DELETE_YOUR_DATA: (&str, &str) = ("deleteyourdata.com", "www.deleteyourdata.com");
@@ -11,8 +13,8 @@ pub const SIGNALS: (&str, &str) = ("signals.law", "www.signals.law");
 pub const CINCH: (&str, &str) = ("cinchcompliance.com", "www.cinchcompliance.com");
 
 /// The only registered hosts that may serve the workspace (`/app`): staging's
-/// and production's.
-pub const APP: [&str; 2] = [NEON.1, GUIEB_SHOOK.1];
+/// two, whichever its deployment names as its public host, and production's.
+pub const APP: [&str; 3] = [NAVIGATOR.1, NEON.1, GUIEB_SHOOK.1];
 
 /// Whether `host` is a registered Brand address outside [`APP`]. A custom or
 /// local host is neither.
@@ -28,7 +30,7 @@ pub fn staging(host: &str) -> Option<bool> {
     let matches = |(apex, www): (&str, &str)| {
         host.eq_ignore_ascii_case(apex) || host.eq_ignore_ascii_case(www)
     };
-    if matches(NEON) {
+    if matches(NAVIGATOR) || matches(NEON) {
         Some(true)
     } else if [
         GUIEB_SHOOK,

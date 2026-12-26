@@ -1847,12 +1847,12 @@ async fn inject_branded<T: Clone + Send + Sync + 'static>(
 async fn redirect_neon_page(req: Request, next: Next, destination: &'static str) -> Response {
     use axum::http::{header::LOCATION, Method};
 
-    if req
+    if !req
         .extensions()
         .get::<BrandKey>()
         .copied()
         .unwrap_or_default()
-        != BrandKey::Neon
+        .serves_navigator_site()
     {
         return next.run(req).await;
     }
@@ -1878,7 +1878,7 @@ async fn retired_services(req: Request) -> Response {
             .query()
             .map_or_else(|| "/".to_string(), |query| format!("/?{query}")),
         BrandKey::Cinch => "/#included".to_string(),
-        BrandKey::Neon | BrandKey::Signals => "/".to_string(),
+        BrandKey::Navigator | BrandKey::Neon | BrandKey::Signals => "/".to_string(),
         BrandKey::DeleteYourData => {
             return (StatusCode::NOT_FOUND, webapp::error_pages::not_found()).into_response();
         }
@@ -1928,7 +1928,7 @@ fn resolve_firm_contact_content(
             "Reach {firm_name}, attorneys at law. Attorney advertisement. Nothing here is legal \
              advice without a signed retainer for an active project."
         ),
-        BrandKey::Neon => format!(
+        BrandKey::Navigator | BrandKey::Neon => format!(
             "Reach {firm_name} for estate planning, corporate formation, litigation, and ongoing \
              legal services."
         ),
@@ -1971,7 +1971,7 @@ pub(crate) fn resolve_firm_home_content(
     branding: &views::brand::Branding,
 ) -> webapp::home::HomeContent {
     match branding.brand_key {
-        BrandKey::Neon => {
+        BrandKey::Navigator | BrandKey::Neon => {
             let page = locales::neon_home(branding);
             webapp::home::HomeContent {
                 head_title: page.head_title.clone(),
@@ -2052,6 +2052,7 @@ mod guieb_shook_home_tests {
             (BrandKey::Abhaya, "/services", Some("/")),
             (BrandKey::Abhaya, "/services?q=visa", Some("/?q=visa")),
             (BrandKey::Cinch, "/services", Some("/#included")),
+            (BrandKey::Navigator, "/services", Some("/")),
             (BrandKey::Neon, "/services", Some("/")),
         ] {
             let mut request = axum::http::Request::new(axum::body::Body::empty());

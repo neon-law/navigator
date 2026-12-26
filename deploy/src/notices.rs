@@ -355,7 +355,7 @@ fn firm_paragraphs() -> Vec<String> {
     let house = DEFAULT_BRANDING.firm.legal_entity;
     let names: Vec<&str> = BrandKey::ALL
         .iter()
-        .filter(|key| **key != BrandKey::Neon)
+        .filter(|key| !key.serves_navigator_site())
         .map(|key| key.resolve_branding(&DEFAULT_BRANDING).firm.site_name)
         .collect();
     vec![wrap(&format!(
@@ -794,7 +794,7 @@ source = "git+https://example.invalid/repo"
                 "{} missing: {out}",
                 brand.legal_entity
             );
-            if *key != BrandKey::Neon {
+            if !key.serves_navigator_site() {
                 assert!(
                     out.contains(brand.site_name),
                     "{} missing: {out}",

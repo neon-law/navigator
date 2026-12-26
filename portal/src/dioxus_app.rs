@@ -606,7 +606,7 @@ static CINCH_HEAD: std::sync::LazyLock<String> =
 #[must_use]
 pub fn font_head(key: views::brand::BrandKey) -> &'static str {
     match key {
-        views::brand::BrandKey::Neon => &GORP_HEAD,
+        views::brand::BrandKey::Navigator | views::brand::BrandKey::Neon => &GORP_HEAD,
         views::brand::BrandKey::DeleteYourData => &PLUS_JAKARTA_SANS_HEAD,
         views::brand::BrandKey::GuiebShook => &GUIEB_SHOOK_HEAD,
         views::brand::BrandKey::Vesta => &VESTA_HEAD,
@@ -984,7 +984,7 @@ fn title_for_path_with_firm(path: &str, firm_name: &str) -> String {
         .filter(|segment| !segment.is_empty());
 
     let Some(first) = segments.next() else {
-        if firm_name == "Neon Law" {
+        if ["Navigator", "Neon Law"].contains(&firm_name) {
             return format!("{firm_name} | Agentic Lawyering");
         }
         return format!("{firm_name} | Home");
@@ -1069,7 +1069,12 @@ fn stamp_document_title(html: &str, path: &str, firm_name: &str) -> String {
 
     let catalog_title = html[open_end..close_start].trim();
     let keeps_catalog_title = (path == "/"
-        && firm_name == views::brand::DEFAULT_BRANDING.firm.site_name)
+        && [
+            &views::brand::DEFAULT_BRANDING,
+            &views::brand::NAVIGATOR_BRANDING,
+        ]
+        .iter()
+        .any(|branding| branding.firm.site_name == firm_name))
         || views::brand::ABHAYA_PETITION_PAGES
             .iter()
             .any(|(page, _)| *page == path);
@@ -3417,7 +3422,13 @@ async fn inject_blog_post(
         .get::<views::brand::BrandKey>()
         .copied()
         .unwrap_or_default();
-    match store::posts::published_for_brand(&db, brand_key.as_str(), chrono::Utc::now()).await {
+    match store::posts::published_for_brand(
+        &db,
+        views::brand::BrandKey::content_key(brand_key.as_str()),
+        chrono::Utc::now(),
+    )
+    .await
+    {
         Ok(posts) => {
             let Some(post_id) = posts
                 .iter()
@@ -3457,7 +3468,13 @@ async fn inject_brand_blog_index(
         .get::<views::brand::BrandKey>()
         .copied()
         .unwrap_or_default();
-    match store::posts::published_for_brand(&db, brand_key.as_str(), chrono::Utc::now()).await {
+    match store::posts::published_for_brand(
+        &db,
+        views::brand::BrandKey::content_key(brand_key.as_str()),
+        chrono::Utc::now(),
+    )
+    .await
+    {
         Ok(posts) => {
             request
                 .extensions_mut()

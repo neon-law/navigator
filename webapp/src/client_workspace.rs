@@ -1913,7 +1913,8 @@ mod tests {
             store::assistant_chat::create(&pg, client).await.unwrap();
             let read = client_workspace_data();
             let role = ViewerRole::Client;
-            let chat = serve_at("/portal/client/chat", (), role, Some(client), db.clone(), read)
+            let neon = views::brand::BrandKey::Neon;
+            let chat = serve_at("/portal/client/chat", neon, role, Some(client), db.clone(), read)
                 .await
                 .unwrap();
             assert!(chat.preview.is_none() && chat.page == ClientPage::Chat);

@@ -47,7 +47,10 @@ async fn router(
         )
         .await
     };
-    server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR))
+    portal::test_support::on_neon_host(server::neon_router(
+        state,
+        std::path::Path::new(portal::DEFAULT_PUBLIC_DIR),
+    ))
 }
 
 impl Fixture {
@@ -1975,7 +1978,7 @@ async fn project_open_names_the_approved_domain_rule_until_the_domain_matches() 
     };
     let pool = fixture.pg.pool();
     let firm = Uuid::now_v7();
-    let brand = views::brand::brand_key().as_str();
+    let brand = views::brand::BrandKey::Neon.as_str();
     sqlx::query("INSERT INTO firm(id,name,status,slug,approved_email_domain) VALUES ($1,'Synthetic Firm','active','firm-a','firm-a.test')")
         .bind(firm).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO brand(id,name,brand_key) VALUES ($1,'Request Brand',$2) ON CONFLICT DO NOTHING")

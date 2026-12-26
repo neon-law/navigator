@@ -1465,7 +1465,7 @@ fn other_brand() -> views::brand::BrandKey {
     views::brand::BrandKey::ALL
         .iter()
         .copied()
-        .find(|key| *key != views::brand::BrandKey::Neon && key.apex().is_some())
+        .find(|key| !key.serves_navigator_site() && key.apex().is_some())
         .expect("the registry carries a Brand besides the default")
 }
 

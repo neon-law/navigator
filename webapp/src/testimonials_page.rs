@@ -35,7 +35,7 @@ async fn testimonials_page_data() -> Result<TestimonialsPageView, ServerFnError>
     let application_store = consume_context::<store::application_store::ApplicationStore>();
     let testimonials = store::testimonials::published_for_brand(
         &application_store,
-        &injected.brand_key,
+        views::brand::BrandKey::content_key(&injected.brand_key),
         if injected.brand_key == "vesta" {
             None
         } else {

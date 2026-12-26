@@ -743,17 +743,17 @@ mod tests {
         }
     }
 
-    /// The workspace has two hosted addresses, one per tier. A callback set to
-    /// another Brand's domain, or none at all, does not open a third.
+    /// The workspace runs on a staging host or the production host. A callback set to
+    /// another Brand's domain, or none at all, does not open another.
     #[tokio::test]
-    async fn no_configuration_serves_the_workspace_on_a_third_brand_host() {
+    async fn no_configuration_serves_the_workspace_on_a_practice_brand_host() {
         use axum::body::Body;
         use axum::http::{header, Request, StatusCode};
         use axum::{middleware, Router};
         use tower::ServiceExt as _;
 
         for (key, host) in views::brand::live_brand_hosts() {
-            let expected = if matches!(host, "www.neonlaw.com" | "www.guiebshook.com") {
+            let expected = if model::brand_hosts::APP.contains(&host) {
                 StatusCode::NO_CONTENT
             } else {
                 StatusCode::NOT_FOUND
@@ -773,6 +773,31 @@ mod tests {
                     .unwrap();
                 let status = app.oneshot(request).await.unwrap().status();
                 assert_eq!(status, expected, "{} {callback:?}", key.as_str());
+            }
+        }
+    }
+
+    /// Staging serves both of its Brands, whichever its public host is. The
+    /// workspace stays on that one host.
+    #[tokio::test]
+    async fn staging_serves_both_brands_and_one_workspace_from_either_host() {
+        use axum::http::StatusCode;
+
+        let hosts = [model::brand_hosts::NAVIGATOR.1, model::brand_hosts::NEON.1];
+        for public in hosts {
+            for host in hosts {
+                let config = || {
+                    CanonicalHost::new(Some(public.into()))
+                        .with_sign_in_origin(Some(&format!("https://{public}/auth/callback")))
+                };
+                let home = route(config(), Some(host), "/").await.status();
+                assert_eq!(home, StatusCode::NO_CONTENT, "{host} on {public}");
+                let app = route(config(), Some(host), "/app/lawyer").await.status();
+                assert_eq!(
+                    app == StatusCode::NOT_FOUND,
+                    host != public,
+                    "{host} on {public}"
+                );
             }
         }
     }

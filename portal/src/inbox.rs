@@ -386,11 +386,22 @@ fn receiving_email_identity(
 
 fn receiving_brand(mailbox: &str) -> Option<views::brand::BrandKey> {
     use views::brand::{BrandKey, DEFAULT_BRANDING};
-    if ["support@neonlaw.com", "staging@neonlaw.com"]
-        .iter()
-        .any(|address| mailbox.eq_ignore_ascii_case(address))
-    {
-        return Some(BrandKey::Neon);
+    for (key, addresses) in [
+        (
+            BrandKey::Navigator,
+            ["support@navigator.law", "staging@navigator.law"],
+        ),
+        (
+            BrandKey::Neon,
+            ["support@neonlaw.com", "staging@neonlaw.com"],
+        ),
+    ] {
+        if addresses
+            .iter()
+            .any(|address| mailbox.eq_ignore_ascii_case(address))
+        {
+            return Some(key);
+        }
     }
     BrandKey::ALL.iter().copied().find(|key| {
         mailbox.eq_ignore_ascii_case(key.resolve_branding(&DEFAULT_BRANDING).firm_email)

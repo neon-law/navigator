@@ -45,12 +45,14 @@ cluster.
 
 | Deployment | Brand host |
 | --- | --- |
-| staging | `www.neonlaw.com` |
+| staging | `www.navigator.law` and `www.neonlaw.com` |
 | production | `www.guiebshook.com` and the consumer Brands' `www` hosts |
 
-Staging serves synthetic matters on the single simulation host `www.neonlaw.com`. The `neonlaw.com` apex belongs to the
-same tier. `guiebshook.com` and the consumer Brand domains belong to production. The ship renderer and web boot resolve
-the tier from the registered public or canonical host, and reject contradictory staging or simulation flags.
+Staging serves synthetic matters on two hosts: `www.navigator.law`, the base Brand, and `www.neonlaw.com`, a customer
+Brand that publishes the same site under its own name. The deployment names one of them as its public host, which alone
+serves the workspace, sign-in, and webhooks. Both apex domains belong to the same tier. `guiebshook.com` and the
+consumer Brand domains belong to production. The ship renderer and web boot resolve the tier from the registered public
+or canonical host, and reject contradictory staging or simulation flags.
 
 **One production.** One deployment serves real matters, and `<deployment>` is the only public host that reaches them.
 Staging carries a public name so a link to it resolves. Its perimeter is the tailnet allowlist, which keeps the human

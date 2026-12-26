@@ -158,7 +158,7 @@ const PRESENTATION_STARS_PATH: &str = "/presentations/github-stars.json";
 #[must_use]
 pub fn sitemap_paths(state: &AppState, key: BrandKey) -> std::collections::BTreeSet<String> {
     let mut paths = sitemap_for(state.workshops.materials(), key);
-    if key == BrandKey::Neon && views::brand::firm_family().is_empty() {
+    if key.serves_navigator_site() && views::brand::firm_family().is_empty() {
         paths.insert("/contact".to_string());
     }
     paths
@@ -212,7 +212,7 @@ pub fn sitemap_for(
                 .map(str::to_string),
             )
             .collect(),
-        BrandKey::Neon => {
+        BrandKey::Navigator | BrandKey::Neon => {
             let mut paths: std::collections::BTreeSet<String> = [
                 "/",
                 "/legal-aid",
@@ -275,7 +275,7 @@ fn practice_brand_llms_txt(key: BrandKey) -> portal::LlmsTxt {
 #[must_use]
 pub fn llms_txt(state: &AppState, key: BrandKey) -> portal::LlmsTxt {
     let mut index = llms_for(state.workshops.materials(), key);
-    if key == BrandKey::Neon && views::brand::firm_family().is_empty() {
+    if key.serves_navigator_site() && views::brand::firm_family().is_empty() {
         index.pages.push(indexed_page(
             "Contact",
             "/contact",
@@ -329,7 +329,7 @@ pub fn llms_for(materials: &[portal::WorkshopMaterial], key: BrandKey) -> portal
                 sections: Vec::new(),
             }
         }
-        BrandKey::Neon => {
+        BrandKey::Navigator | BrandKey::Neon => {
             let mark = views::brand::FIRM_BRAND.site_name;
             portal::LlmsTxt {
                 title: mark.to_string(),

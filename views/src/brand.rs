@@ -666,7 +666,7 @@ pub struct Branding {
     pub service_description: &'static str,
     pub portal_only: bool,
     /// The registry key this `Branding` renders under. A mounted white-label
-    /// manifest always carries [`BrandKey::Neon`] — it replaces the default
+    /// manifest always carries [`BrandKey::Navigator`] — it replaces the default
     /// brand's identity, never its registry slot — so this field lets a
     /// caller holding only the scoped `Branding` (not the key that resolved
     /// it) recover which per-brand assets to link, such as the tokens
@@ -674,6 +674,8 @@ pub struct Branding {
     pub brand_key: BrandKey,
 }
 
+/// Neon Law. Also the identity of work outside a request, such as background
+/// mail and letterheads, on a deployment that mounts no brand bundle.
 pub static DEFAULT_BRANDING: Branding = Branding {
     firm: SiteBrand {
         // The firm signs its front door with the mark, not with a lawyer's
@@ -961,6 +963,22 @@ pub static DAYBRIDGE_BRANDING: Branding = Branding {
     brand_key: BrandKey::Daybridge,
 };
 
+/// Navigator, the base Brand: the same public site as Neon Law, under the
+/// product's own name. Neon Law is a customer Brand beside it.
+pub static NAVIGATOR_BRANDING: Branding = Branding {
+    firm: SiteBrand {
+        site_name: "Navigator",
+        logo_href: "/public/navigator-wheel.svg",
+        ..DEFAULT_BRANDING.firm
+    },
+    firm_email: "contact@navigator.law",
+    support_domain: "navigator.law",
+    primary_domain: "navigator.law",
+    firm_disclaimer: "Navigator is legal software by Neon Law IP LLC, which is not a law firm. Nothing here is legal advice. Legal services are optional and available through a separate law firm like Guieb & Shook P.C. if you have a signed retainer for an active project.",
+    brand_key: BrandKey::Navigator,
+    ..DEFAULT_BRANDING
+};
+
 /// The booking calendar Cinch Compliance publishes as its own.
 pub const CINCH_CONSULTATION_URL: &str = "https://calendar.notion.com/meet/nick-shook/legal-chat";
 
@@ -1011,7 +1029,10 @@ pub static CINCH_BRANDING: Branding = Branding {
 /// which is the right cost for a legal identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum BrandKey {
+    /// The base Brand, for a host that names no other.
     #[default]
+    Navigator,
+    /// A customer Brand that serves the Navigator site under its own name.
     Neon,
     DeleteYourData,
     Vesta,
@@ -1040,6 +1061,7 @@ pub fn is_vesta_plan_path(path: &str) -> bool {
 impl BrandKey {
     /// Every key the registry serves, in registry order.
     pub const ALL: &'static [Self] = &[
+        Self::Navigator,
         Self::Neon,
         Self::DeleteYourData,
         Self::Signals,
@@ -1052,6 +1074,7 @@ impl BrandKey {
 
     /// The brands Guieb & Shook P.C. trades under.
     pub const GUIEB_SHOOK_FAMILY: &'static [Self] = &[
+        Self::Navigator,
         Self::Neon,
         Self::GuiebShook,
         Self::DeleteYourData,
@@ -1066,6 +1089,7 @@ impl BrandKey {
     /// other registered keys are available for local previews. Their public
     /// hosts return 404.
     pub const LIVE: &'static [Self] = &[
+        Self::Navigator,
         Self::Neon,
         Self::DeleteYourData,
         Self::Signals,
@@ -1076,6 +1100,24 @@ impl BrandKey {
         Self::GuiebShook,
     ];
 
+    /// Whether this key serves the Navigator site: the base Brand itself, or
+    /// Neon Law, which publishes the same pages under its own name.
+    #[must_use]
+    pub const fn serves_navigator_site(self) -> bool {
+        matches!(self, Self::Navigator | Self::Neon)
+    }
+
+    /// The key whose published Posts and testimonials this site shows. The two
+    /// Navigator site Brands share Neon Law's; Projects stay with their own.
+    #[must_use]
+    pub fn content_key(key: &str) -> &str {
+        if key == Self::Navigator.as_str() {
+            Self::Neon.as_str()
+        } else {
+            key
+        }
+    }
+
     /// Whether Guieb & Shook P.C. is the firm behind this key.
     #[must_use]
     pub fn is_guieb_shook(self) -> bool {
@@ -1085,6 +1127,7 @@ impl BrandKey {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Navigator => "navigator",
             Self::Neon => "neon",
             Self::DeleteYourData => "delete-your-data",
             Self::Vesta => "vesta",
@@ -1118,22 +1161,28 @@ impl BrandKey {
     ///
     /// Persistent staging runs the production runtime profile, so the
     /// deployment's public hostname — not `NAVIGATOR_ENVIRONMENT` — selects
-    /// the environment. Staging serves every key on [`STAGING_HOST`]; local
-    /// and unconfigured callers keep the production URL.
+    /// the environment. Local and unconfigured callers keep the key's own URL.
     #[must_use]
     pub fn public_home_href_for(self, deployment_host: Option<&str>) -> String {
-        let staging = deployment_host.is_some_and(is_staging_host);
-        format!("https://{}", self.environment_host(staging))
+        format!(
+            "https://{}",
+            self.environment_host(deployment_host.unwrap_or_default())
+        )
     }
 
-    /// The host this key answers on in the staging or production deployment.
+    /// The host this key answers on in the deployment at `deployment_host`.
+    /// Staging serves its own Brands on their own hosts and every production
+    /// Brand on the deployment's host.
     #[must_use]
-    pub fn environment_host(self, staging: bool) -> &'static str {
-        if staging {
-            STAGING_HOST
-        } else {
-            self.canonical_host()
+    pub fn environment_host(self, deployment_host: &str) -> &'static str {
+        if is_staging_host(self.canonical_host()) {
+            return self.canonical_host();
         }
+        registered_brand_key(deployment_host)
+            .or_else(|| brand_key_for_apex(deployment_host))
+            .map(Self::canonical_host)
+            .filter(|host| is_staging_host(host))
+            .unwrap_or_else(|| self.canonical_host())
     }
 
     /// English catalog stems this key ships under `locales/en/<key>/`.
@@ -1154,7 +1203,7 @@ impl BrandKey {
     #[must_use]
     pub fn catalog_pages(self) -> &'static [&'static str] {
         match self {
-            Self::Neon => crate::locales::KNOWN_PAGES,
+            Self::Navigator | Self::Neon => crate::locales::KNOWN_PAGES,
             Self::Vesta => &["home", "services", "free-resources", "probate"],
             Self::GuiebShook => &["home", "team"],
             Self::Cinch | Self::Signals => &["home"],
@@ -1183,7 +1232,7 @@ impl BrandKey {
         // The free court-form catalog publishes on the two house hosts that
         // serve the public self-help surface; every practice brand 404s it.
         if path == "/free-legal-resources" || path.starts_with("/free-legal-resources/") {
-            return matches!(self, Self::Neon | Self::Vesta);
+            return self.serves_navigator_site() || self == Self::Vesta;
         }
         if path == "/blog" || path.starts_with("/blog/") {
             return true;
@@ -1221,7 +1270,9 @@ impl BrandKey {
             return self == Self::GuiebShook;
         }
         match self {
-            Self::Neon => !matches!(path.trim_end_matches('/'), "/disputes" | "/services"),
+            Self::Navigator | Self::Neon => {
+                !matches!(path.trim_end_matches('/'), "/disputes" | "/services")
+            }
             Self::DeleteYourData
             | Self::GuiebShook
             | Self::Daybridge
@@ -1250,6 +1301,7 @@ impl BrandKey {
     #[must_use]
     pub const fn apex(self) -> Option<&'static str> {
         Some(match self {
+            Self::Navigator => model::brand_hosts::NAVIGATOR.0,
             Self::Neon => model::brand_hosts::NEON.0,
             Self::DeleteYourData => model::brand_hosts::DELETE_YOUR_DATA.0,
             Self::Vesta => model::brand_hosts::VESTA.0,
@@ -1293,6 +1345,7 @@ impl BrandKey {
     #[must_use]
     pub const fn hosts(self) -> &'static [&'static str] {
         match self {
+            Self::Navigator => &[model::brand_hosts::NAVIGATOR.1],
             Self::Neon => &[model::brand_hosts::NEON.1],
             Self::DeleteYourData => &[model::brand_hosts::DELETE_YOUR_DATA.1],
             Self::Vesta => &[model::brand_hosts::VESTA.1],
@@ -1304,7 +1357,7 @@ impl BrandKey {
         }
     }
 
-    /// Resolve the [`Branding`] this key renders. `Neon` renders whatever
+    /// Resolve the [`Branding`] this key renders. `Navigator` renders whatever
     /// this deployment resolved as its own default branding — the built-in
     /// value, or a mounted white-label manifest — so a white-label deploy's
     /// rename still applies to the default brand; every other key renders
@@ -1312,7 +1365,11 @@ impl BrandKey {
     #[must_use]
     pub fn resolve_branding(self, default_branding: &'static Branding) -> &'static Branding {
         match self {
-            Self::Neon => default_branding,
+            // A caller's default may be either Brand of the Navigator site, so
+            // each takes it only when it is its own.
+            Self::Navigator | Self::Neon if default_branding.brand_key == self => default_branding,
+            Self::Navigator => &NAVIGATOR_BRANDING,
+            Self::Neon => &DEFAULT_BRANDING,
             Self::DeleteYourData => &DELETE_YOUR_DATA_BRANDING,
             Self::Vesta => &VESTA_BRANDING,
             Self::Abhaya => &ABHAYA_BRANDING,
@@ -1328,7 +1385,7 @@ impl BrandKey {
     /// Every registered host in [`Self::hosts`] is a real deployed
     /// domain, so `Host:` header matching alone cannot reach a second brand
     /// locally — there is no DNS, TLS, or `/etc/hosts` entry standing in for
-    /// `www.deleteyourdata.com` on a developer's machine. `Neon` needs no
+    /// `www.deleteyourdata.com` on a developer's machine. `Navigator` needs no
     /// entry here: it is the default key, so it already answers on whatever
     /// port `PORT`/`AppConfig::port` binds, the same as a deployment with a
     /// single brand always has. Every other key gets its own dedicated port,
@@ -1339,9 +1396,12 @@ impl BrandKey {
     #[must_use]
     pub const fn local_port_env_var(self) -> Option<&'static str> {
         match self {
-            // No dedicated local port: Neon is the deployment default, so
-            // it already answers on the shared port.
-            Self::Neon => None,
+            // No dedicated local port: Navigator is the deployment default,
+            // so it already answers on the shared port.
+            Self::Navigator => None,
+            // Its own port, because a client site lists only its own Brand's
+            // Projects.
+            Self::Neon => Some("NAVIGATOR_LOCAL_NEON_PORT"),
             Self::DeleteYourData => Some("NAVIGATOR_LOCAL_DELETE_YOUR_DATA_PORT"),
             Self::Vesta => Some("NAVIGATOR_LOCAL_VESTA_PORT"),
             Self::Abhaya => Some("NAVIGATOR_LOCAL_ABHAYA_PORT"),
@@ -1370,7 +1430,7 @@ pub fn project_origin(brand: &str, base: &str) -> Option<String> {
     }
     let registered = admitted_brand_key(host).or_else(|| admitted_brand_key_for_apex(host));
     registered.filter(|_| key.is_live()).map(|_| {
-        if key == BrandKey::Neon && !is_staging_host(host) {
+        if key.serves_navigator_site() && !is_staging_host(host) {
             BrandKey::GuiebShook.public_home_href()
         } else {
             key.public_home_href_for(Some(host))
@@ -1439,12 +1499,13 @@ pub fn brand_key_for_apex(host: &str) -> Option<BrandKey> {
     })
 }
 
-/// The one staging host. The staging deployment, which holds only sample
-/// matters, serves `www.neonlaw.com`; production serves every other Brand's
-/// `www` host. No Brand has a `staging.` host.
+/// The host the staging deployment names as its public host today. Staging,
+/// which holds only sample matters, serves `www.navigator.law` and
+/// `www.neonlaw.com`, and either may be that host; production serves every
+/// other Brand's `www` host. No Brand has a `staging.` host.
 pub const STAGING_HOST: &str = model::brand_hosts::NEON.1;
 
-/// Whether `host` (already port-stripped) is [`STAGING_HOST`] or its apex.
+/// Whether `host` (already port-stripped) is a staging host or its apex.
 #[must_use]
 pub fn is_staging_host(host: &str) -> bool {
     model::brand_hosts::staging(host) == Some(true)
@@ -1566,8 +1627,8 @@ pub fn held_out_host(host: &str) -> bool {
 }
 
 /// The `From:` address for mail sent on behalf of a request to `host`:
-/// `support@` the host's naked (registrable) domain, or `staging@` it on
-/// [`STAGING_HOST`], when the host is one a Brand
+/// `support@` the host's naked (registrable) domain, or `staging@` it on a
+/// staging host, when the host is one a Brand
 /// serves or that Brand's apex. `None` for any other host, which leaves
 /// the send on the deployment's configured sender.
 ///
@@ -1919,7 +1980,7 @@ impl Branding {
             portal_only: manifest.portal_only,
             // A mounted manifest always replaces the default brand's
             // identity, never its registry slot.
-            brand_key: BrandKey::Neon,
+            brand_key: BrandKey::Navigator,
         }))
     }
 }
@@ -2060,9 +2121,9 @@ pub fn firm_family() -> &'static [BrandKey] {
 
 /// The public pages the footer links rather than the header — [`FIRM_FOOTER_NAV`]
 /// (Navigator, Blog, Notations, and the rest of Neon's own public surface),
-/// present only on the compiled default brand itself — [`BrandKey::Neon`],
+/// present only on the compiled Brands of that site ([`BrandKey::serves_navigator_site`]),
 /// and not merely a bundle that happens to carry that same registry
-/// placeholder. A mounted manifest always reports `brand_key: BrandKey::Neon`
+/// placeholder. A mounted manifest always reports `brand_key: BrandKey::Navigator`
 /// (see [`Branding::brand_key`]), including one that renames the firm
 /// entirely, so the gate also requires [`firm_family`] to be non-empty —
 /// empty exactly when a manifest renamed the firm, per
@@ -2101,19 +2162,21 @@ pub fn firm_footer_nav() -> Vec<NavLink> {
             "/attorneys" => NavLink::leaf(link.label, shared.guieb_path(link.href)),
             // Neon's own pages stay on its own host: only another brand,
             // borrowing the shared row, leaves the site for them.
-            path if branding.brand_key == BrandKey::Neon => NavLink::leaf(link.label, path),
+            path if branding.brand_key.serves_navigator_site() => NavLink::leaf(link.label, path),
             path => NavLink::leaf(link.label, shared.neon_path(path)),
         }));
     }
     nav.push(NavLink::leaf(
         "Testimonials",
         match branding.brand_key {
-            BrandKey::Neon if !branding.firm_family.is_empty() => GUIEB_SHOOK_TESTIMONIALS_URL,
+            BrandKey::Navigator | BrandKey::Neon if !branding.firm_family.is_empty() => {
+                GUIEB_SHOOK_TESTIMONIALS_URL
+            }
             _ => "/testimonials",
         },
     ));
     nav.push(match branding.brand_key {
-        BrandKey::Neon if !branding.firm_family.is_empty() => {
+        BrandKey::Navigator | BrandKey::Neon if !branding.firm_family.is_empty() => {
             NavLink::leaf("Contact", GUIEB_SHOOK_CONTACT_URL)
         }
         _ => NavLink::leaf("Contact", "/contact"),
@@ -2625,7 +2688,7 @@ mod tests {
             ]
         );
         for key in BrandKey::GUIEB_SHOOK_FAMILY {
-            if *key == BrandKey::Neon {
+            if key.serves_navigator_site() {
                 continue;
             }
             let branding = key.resolve_branding(&DEFAULT_BRANDING);
@@ -3036,7 +3099,7 @@ mod tests {
                 } else {
                     "https://www.guiebshook.com/attorneys"
                 };
-                let testimonials = if *key == super::BrandKey::Neon {
+                let testimonials = if key.serves_navigator_site() {
                     super::GUIEB_SHOOK_TESTIMONIALS_URL
                 } else {
                     "/testimonials"
@@ -3328,8 +3391,9 @@ mod tests {
         }
     }
 
-    /// Staging serves every key on its one host; production serves each key's
-    /// own `www` host, and only the Neon key's host is staging.
+    /// Staging serves its own Brands on their own hosts and every other key on
+    /// whichever staging host the deployment names; production serves each
+    /// key's own `www` host.
     #[test]
     fn public_home_href_matches_the_deployments_environment() {
         for key in BrandKey::ALL {
@@ -3337,15 +3401,25 @@ mod tests {
                 key.public_home_href_for(Some("www.guiebshook.com")),
                 format!("https://{}", key.canonical_host()),
             );
-            assert_eq!(
-                key.public_home_href_for(Some("WWW.NEONLAW.COM")),
-                "https://www.neonlaw.com",
-            );
+            for (deployment, base) in [
+                ("WWW.NEONLAW.COM", BrandKey::Neon),
+                ("www.navigator.law", BrandKey::Navigator),
+            ] {
+                let serving = if key.serves_navigator_site() {
+                    *key
+                } else {
+                    base
+                };
+                assert_eq!(
+                    key.public_home_href_for(Some(deployment)),
+                    serving.public_home_href(),
+                );
+            }
             assert_eq!(key.public_home_href_for(None), key.public_home_href());
             assert_eq!(key.hosts(), [key.canonical_host()]);
             assert_eq!(
                 super::is_staging_host(key.canonical_host()),
-                *key == BrandKey::Neon,
+                key.serves_navigator_site(),
                 "{key:?}"
             );
             assert!(!super::is_staging_host(&format!(
@@ -3358,7 +3432,7 @@ mod tests {
     #[test]
     fn compiled_release_brand_hosts_have_a_release_tier() {
         for (key, host) in super::release_brand_hosts() {
-            let staging = Some(key == super::BrandKey::Neon);
+            let staging = Some(key.serves_navigator_site());
             assert_eq!(model::brand_hosts::staging(key.apex().unwrap()), staging);
             assert_eq!(model::brand_hosts::staging(host), staging, "{host}");
         }
@@ -3537,10 +3611,19 @@ mod tests {
     /// default branding the caller supplies — including a white-label
     /// manifest's — untouched.
     #[test]
-    fn neon_resolves_the_supplied_default_branding() {
-        assert_eq!(BrandKey::default(), BrandKey::Neon);
+    fn the_navigator_site_brands_resolve_their_own_branding() {
+        assert_eq!(BrandKey::default(), BrandKey::Navigator);
         let resolved = BrandKey::Neon.resolve_branding(&DEFAULT_BRANDING);
         assert_eq!(resolved.firm.site_name, "Neon Law");
+        let resolved = BrandKey::Navigator.resolve_branding(&DEFAULT_BRANDING);
+        assert_eq!(resolved.firm.site_name, "Navigator");
+        // A mounted bundle renames the base Brand, never the customer Brand.
+        let renamed = Branding::from_manifest(
+            &serde_yaml::from_str("version: 1\nbrand:\n  firm: Acme Law\n").unwrap(),
+        );
+        let named = |key: BrandKey| key.resolve_branding(renamed).firm.site_name;
+        assert_eq!(named(BrandKey::Navigator), "Acme Law");
+        assert_eq!(named(BrandKey::Neon), "Neon Law");
     }
 
     /// `DeleteYourData` resolves its own compiled placeholder, never the supplied
@@ -3559,17 +3642,17 @@ mod tests {
         );
     }
 
-    /// `Neon` needs no local port override — it is the default key, so it
-    /// always answers on the ambient `PORT`. Every non-default key must
+    /// Navigator needs no local port override — it is the default key, so it
+    /// always answers on the ambient `PORT`. Every other key must
     /// name a distinct env var, so two house brands never fight over one
     /// local bind port.
     #[test]
     fn only_the_default_key_has_no_local_port_env_var() {
-        assert_eq!(BrandKey::Neon.local_port_env_var(), None);
         let mut seen = std::collections::HashSet::new();
         for key in BrandKey::ALL {
-            if let Some(var) = key.local_port_env_var() {
-                assert_ne!(*key, BrandKey::Neon, "the default key must have none");
+            let var = key.local_port_env_var();
+            assert_eq!(var.is_none(), *key == BrandKey::default(), "{key:?}");
+            if let Some(var) = var {
                 assert!(seen.insert(var), "{var} is registered to two keys");
             }
         }
@@ -3577,6 +3660,18 @@ mod tests {
             BrandKey::DeleteYourData.local_port_env_var(),
             Some("NAVIGATOR_LOCAL_DELETE_YOUR_DATA_PORT")
         );
+    }
+
+    #[test]
+    fn navigator_publishes_neon_laws_posts_and_testimonials() {
+        for key in BrandKey::ALL {
+            let expected = if *key == BrandKey::Navigator {
+                BrandKey::Neon
+            } else {
+                *key
+            };
+            assert_eq!(BrandKey::content_key(key.as_str()), expected.as_str());
+        }
     }
 
     /// The registry brands render distinct chrome, which is the whole point
@@ -3665,7 +3760,7 @@ mod tests {
     /// nowhere else, index and jurisdiction pages alike.
     #[test]
     fn the_free_resources_catalog_publishes_on_the_house_hosts() {
-        for key in [BrandKey::Neon, BrandKey::Vesta] {
+        for key in [BrandKey::Navigator, BrandKey::Neon, BrandKey::Vesta] {
             assert!(
                 key.publishes_firm_path("/free-legal-resources"),
                 "{key:?} serves the catalog index"
@@ -3683,16 +3778,16 @@ mod tests {
     }
 
     /// A mounted white-label manifest replaces the *default* brand's identity,
-    /// never the key: it always renders in the `Neon` registry slot, the same
-    /// slot `BrandKey::Neon` resolves through [`BrandKey::resolve_branding`].
+    /// never the key: it always renders in the `Navigator` registry slot, the
+    /// slot `BrandKey::Navigator` resolves through [`BrandKey::resolve_branding`].
     #[tokio::test]
-    async fn a_mounted_manifest_still_carries_the_neon_key() {
+    async fn a_mounted_manifest_carries_the_default_key() {
         let manifest: BrandManifest =
             serde_yaml::from_str("version: 1\nbrand:\n  firm: Acme Law\n").unwrap();
         let branding = Branding::from_manifest(&manifest);
-        assert_eq!(branding.brand_key, BrandKey::Neon);
+        assert_eq!(branding.brand_key, BrandKey::default());
         scope(branding, async {
-            assert_eq!(super::brand_key(), BrandKey::Neon);
+            assert_eq!(super::brand_key(), BrandKey::default());
         })
         .await;
     }
@@ -3709,6 +3804,7 @@ mod tests {
             ),
             ("staging.daybridgedivorce.com", None),
             ("WWW.NEONLAW.COM:443", Some("staging@neonlaw.com")),
+            ("www.navigator.law", Some("staging@navigator.law")),
             ("www.guiebshook.com", Some("support@guiebshook.com")),
             ("localhost:3000", None),
             ("www.example.com", None),
@@ -3900,7 +3996,7 @@ mod letterhead_and_path_tests {
             ("/eb-1-green-card", &[BrandKey::Abhaya]),
             (
                 "/free-legal-resources/nv",
-                &[BrandKey::Neon, BrandKey::Vesta],
+                &[BrandKey::Navigator, BrandKey::Neon, BrandKey::Vesta],
             ),
             ("/blog/post", BrandKey::ALL),
             ("/pricing", &[BrandKey::Daybridge]),
@@ -3953,12 +4049,12 @@ mod letterhead_and_path_tests {
     }
 
     #[test]
-    fn the_free_forms_catalog_publishes_on_the_two_house_hosts() {
+    fn the_free_forms_catalog_publishes_on_the_navigator_site_and_vesta() {
         for key in BrandKey::ALL {
             for path in ["/free-legal-resources", "/free-legal-resources/example"] {
                 assert_eq!(
                     key.publishes_firm_path(path),
-                    matches!(key, BrandKey::Neon | BrandKey::Vesta),
+                    key.serves_navigator_site() || *key == BrandKey::Vesta,
                     "{key:?} {path}"
                 );
             }

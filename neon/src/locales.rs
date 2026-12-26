@@ -84,6 +84,8 @@ pub fn shared_catalog() -> &'static views::locales::shared::SharedCatalog {
 #[must_use]
 pub fn catalog_yaml(key: BrandKey, page: &str) -> Option<&'static str> {
     match (key, page) {
+        // One site under two names: the catalog fills in each Brand's own.
+        (BrandKey::Navigator, _) => catalog_yaml(BrandKey::Neon, page),
         (BrandKey::Neon, "home") => Some(NEON_HOME_YAML),
         (BrandKey::Neon, "free-resources") => Some(NEON_FREE_RESOURCES_YAML),
         (BrandKey::Vesta, "home") => Some(VESTA_HOME_YAML),
@@ -1779,7 +1781,11 @@ mod tests {
     #[test]
     fn every_tel_link_in_a_brands_copy_dials_a_published_number() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales/en");
-        for key in BrandKey::ALL {
+        // Navigator publishes Neon Law's catalogs.
+        for key in BrandKey::ALL
+            .iter()
+            .filter(|key| **key != BrandKey::Navigator)
+        {
             let entries = std::fs::read_dir(root.join(key.as_str())).expect("locale directory");
             let dial = webapp::components::site_footer::tel_href(
                 key.resolve_branding(&views::brand::DEFAULT_BRANDING)
