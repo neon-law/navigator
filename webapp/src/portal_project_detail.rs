@@ -41,6 +41,9 @@ pub struct InvoiceView {
     pub reference: String,
     /// Formatted total, e.g. `$3,333.00`.
     pub amount: String,
+    /// What is paid and what remains, e.g. `$400.00 paid · $711.00 remaining`; empty unless partly paid.
+    #[serde(default)]
+    pub balance: String,
     /// `Due`, `Paid`, `Void`, or `Unpaid`.
     pub status: String,
     /// The date the invoice was issued, `YYYY-MM-DD`.
@@ -78,7 +81,7 @@ pub(crate) async fn invoice_views(
     client_lens: bool,
     show_pdfs: bool,
 ) -> Result<Vec<InvoiceView>, store::matter_invoices::MatterInvoiceError> {
-    use futures::{stream, StreamExt};
+    use futures::{stream, StreamExt, TryStreamExt};
     use store::matter_invoices::Status;
 
     let invoices = store::matter_invoices::for_projects(application_store, &[project_id]).await?;
@@ -106,7 +109,7 @@ pub(crate) async fn invoice_views(
             invoice.status != Status::Pending
         }
     });
-    Ok(stream::iter(visible)
+    stream::iter(visible)
         .map(|invoice| {
             let lookup = lookup.as_ref();
             async move {
@@ -120,12 +123,20 @@ pub(crate) async fn invoice_views(
                     Status::Pending | Status::Draft => "Draft",
                 };
                 let id = invoice.id;
+                let money = |cents: i64| {
+                    crate::firm_expenses::format_expense(i128::from(cents), &invoice.currency)
+                };
+                let (paid, remaining) = (invoice.amount_paid_cents, invoice.balance_due_cents());
+                let balance =
+                    if paid > 0 && remaining > 0 && (!client_lens || payments_shared(id).await?) {
+                        format!("{} paid · {} remaining", money(paid), money(remaining))
+                    } else {
+                        String::new()
+                    };
                 let mut view = InvoiceView {
                     reference: invoice.reference.clone(),
-                    amount: crate::firm_expenses::format_expense(
-                        i128::from(invoice.amount_cents),
-                        &invoice.currency,
-                    ),
+                    amount: money(invoice.amount_cents),
+                    balance,
                     status: status.to_owned(),
                     issued_on: invoice
                         .issued_on
@@ -146,12 +157,21 @@ pub(crate) async fn invoice_views(
                         };
                     }
                 }
-                view
+                Ok(view)
             }
         })
         .buffered(8)
-        .collect()
-        .await)
+        .try_collect()
+        .await
+}
+
+/// Whether the client may see every payment on an invoice, so a total discloses nothing the lawyer kept internal.
+#[cfg(feature = "server")]
+async fn payments_shared(
+    invoice: uuid::Uuid,
+) -> Result<bool, store::matter_invoices::MatterInvoiceError> {
+    let payments = store::matter_invoices::payments(invoice).await?;
+    Ok(payments.iter().all(|payment| payment.client_visible))
 }
 
 /// What the matter holds in the firm's client trust account, and how it got
@@ -1628,6 +1648,7 @@ mod render_tests {
             invoices: vec![
                 InvoiceView {
                     amount: "$1,200.00".into(),
+                    balance: "$400.00 paid · $800.00 remaining".into(),
                     status: "Due".into(),
                     issued_on: "2026-01-15".into(),
                     ..Default::default()
@@ -1644,6 +1665,8 @@ mod render_tests {
         for expected in ["Status: Due", "Status: Paid", "2026-01-15", "2026-04-15"] {
             assert!(html.contains(expected), "{expected}");
         }
+        assert!(html.contains("$400.00 paid · $800.00 remaining"), "{html}");
+        assert_eq!(html.matches("portal-card__balance").count(), 1, "{html}");
     }
 
     #[test]
@@ -2101,6 +2124,92 @@ mod tests {
     };
 
     use store::signatures::SignatureState;
+
+    /// A partly paid invoice tells the client what is paid and what remains. A payment the lawyer kept internal
+    /// withholds the figures from the client and leaves them for the lawyer.
+    #[tokio::test]
+    async fn a_partly_paid_invoice_names_its_balance_unless_a_payment_is_internal() {
+        use crate::people::ViewerRole;
+        use store::matter_invoices::{
+            record, record_payment, NewPayment, NewRecord, Source, Status,
+        };
+        use store::test_support::{
+            seed_firm_with_new_brand, seed_project_on_firm, uninitialized_store, with_postgres,
+        };
+
+        with_postgres(async {
+            let db = uninitialized_store();
+            let (firm, _) = seed_firm_with_new_brand(&db, "invoice-balance").await;
+            let project = seed_project_on_firm(&db, Some(firm), "Invoice balance").await;
+            for (reference, payment) in [
+                ("untouched", None),
+                ("partial", Some((40_000, true))),
+                ("internal", Some((40_000, false))),
+                ("settled", Some((111_100, true))),
+            ] {
+                let input = NewRecord {
+                    source: Source::Check,
+                    external_id: format!("check-{reference}"),
+                    amount_cents: 111_100,
+                    currency: "USD".into(),
+                    status: Status::Sent,
+                    reference: Some(reference.into()),
+                    issued_on: None,
+                    due_on: None,
+                    payer: None,
+                    memo: None,
+                    client_visible: true,
+                    receipt_document_id: None,
+                };
+                let invoice = record(project.id, None, &input).await.unwrap();
+                if let Some((amount_cents, client_visible)) = payment {
+                    let payment = NewPayment {
+                        amount_cents,
+                        received_on: chrono::Utc::now().date_naive(),
+                        source: Source::Check,
+                        external_id: None,
+                        payer: None,
+                        memo: None,
+                        client_visible,
+                    };
+                    record_payment(project.id, invoice.id, None, &payment)
+                        .await
+                        .unwrap();
+                }
+            }
+            let shown = "$400.00 paid · $711.00 remaining";
+            for (role, client_lens, internal) in [
+                (ViewerRole::Client, true, ""),
+                (ViewerRole::Lawyer, false, shown),
+            ] {
+                let views = crate::workspace_agenda::server_harness::serve(
+                    role,
+                    None,
+                    "",
+                    db.clone(),
+                    super::invoice_views(&db, project.id, &project.code, client_lens, false),
+                )
+                .await
+                .unwrap();
+                for (reference, balance) in [
+                    ("untouched", ""),
+                    ("partial", shown),
+                    ("internal", internal),
+                    ("settled", ""),
+                ] {
+                    let view = views
+                        .iter()
+                        .find(|view| view.reference == reference)
+                        .unwrap();
+                    assert_eq!(
+                        view.balance, balance,
+                        "{reference}, client lens {client_lens}"
+                    );
+                }
+            }
+        })
+        .await;
+    }
 
     #[test]
     fn a_notation_kind_picks_its_agreement_phase() {

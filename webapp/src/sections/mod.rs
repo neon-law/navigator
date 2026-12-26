@@ -526,6 +526,9 @@ pub(crate) fn InvoiceCard(row: crate::portal_project_detail::InvoiceView) -> Ele
         div { class: "portal-card portal-card--split portal-card--invoice",
             div {
                 div { class: "portal-card__title", "{row.amount}" }
+                if !row.balance.is_empty() {
+                    div { class: "portal-card__balance", "{row.balance}" }
+                }
                 if let InvoicePdfView::Ready { number, .. } = &row.pdf {
                     div { class: "portal-card__meta", "Invoice {number}" }
                 }
@@ -874,6 +877,7 @@ pub(crate) mod tests {
             render(SectionView::Invoice(vec![InvoiceView {
                 reference: "Sample invoice".into(),
                 amount: "$100.00".into(),
+                balance: String::new(),
                 status: "Due".into(),
                 issued_on: "2026-12-01".into(),
                 pdf,
