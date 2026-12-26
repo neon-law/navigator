@@ -3351,6 +3351,7 @@ a.nav-link:hover {
 .inbox-pane {
   width: min(64rem, calc(100vw - 2rem));
   max-height: calc(100dvh - 2rem);
+  margin: auto;
   padding: 0;
   border: 1px solid var(--nav-color-border);
   border-radius: 0.75rem;
@@ -3653,14 +3654,6 @@ a.nav-link:hover {
 
   .inbox-table__matter {
     display: none !important;
-  }
-
-  .inbox-pane {
-    width: 100vw;
-    max-width: 100vw;
-    max-height: 100dvh;
-    margin: auto 0 0;
-    border-radius: 1rem 1rem 0 0;
   }
 
   .inbox-message {

@@ -262,17 +262,22 @@ a.ev, a.more { text-decoration: none; }
 .inbox-table__preview { font-weight: 400; }
 .nav-row-open { all: unset; cursor: pointer; color: var(--ink); }
 .nav-row-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.matter-fact-open { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 
-/* The reading modal: centred and the same size for every message; the message scrolls inside it. */
-dialog.inbox-pane {
-  position: fixed; inset: 0; margin: auto; width: min(760px, calc(100vw - 32px)); height: min(720px, calc(100dvh - 48px));
-  max-height: none; max-width: none; border: 0; border-radius: var(--radius); padding: 0;
-  background: var(--surface); color: var(--ink); box-shadow: var(--shadow-2);
+/* Record details and messages share one centered panel, with scrolling inside. */
+dialog.inbox-pane, dialog.matter-info-dialog, .item-drawer.item-drawer--modal {
+  position: fixed; inset: 0; margin: auto; width: min(760px, calc(100vw - 32px)); height: fit-content;
+  max-height: min(720px, calc(100dvh - 32px)); max-width: none; border: 0; border-radius: var(--radius, 10px); padding: 0;
+  background: var(--surface, #fff); color: var(--ink, #0f172a);
+  box-shadow: var(--shadow-2, 0 10px 30px rgba(15, 23, 42, 0.2)); overflow: hidden;
 }
-/* Rises without fading, so its links count as visible from the first frame. */
-@keyframes pane-in { from { transform: translateY(12px); } }
-dialog.inbox-pane[open] { display: flex; flex-direction: column; overflow: hidden; animation: pane-in .2s ease-out; }
-dialog.inbox-pane::backdrop, dialog.inbox-compose::backdrop { background: rgba(15, 23, 42, 0.32); }
+dialog.inbox-pane { height: min(720px, calc(100dvh - 32px)); }
+dialog.inbox-pane[open], dialog.matter-info-dialog[open] { display: flex; flex-direction: column; }
+dialog.inbox-pane::backdrop, dialog.inbox-compose::backdrop, dialog.matter-info-dialog::backdrop { background: rgba(15, 23, 42, 0.32); }
+.matter-info-dialog__heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 24px; border-bottom: 1px solid var(--rule); }
+.matter-info-dialog__heading h2 { margin: 0; font-size: 21px; overflow-wrap: anywhere; }
+.matter-info-dialog__body { min-height: 0; padding: 20px 24px 28px; overflow-y: auto; overflow-wrap: anywhere; }
+.matter-info-dialog__body .facts { padding: 0; }
 .inbox-pane__body { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .inbox-pane__body > :last-child { flex: 1; min-height: 0; overflow-y: auto; }
 .inbox-pane__header { display: flex; align-items: center; gap: 10px; padding: 16px 20px 12px; border-bottom: 1px solid var(--rule); }

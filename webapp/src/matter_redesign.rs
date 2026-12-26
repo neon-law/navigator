@@ -1,8 +1,8 @@
 //! The matter page in the redesign's markup (the prototype's `matterView` and `matterOverview` in
 //! `navigator/v1/app.js`): the header with its crumb, title, actions, stage bar and tabs, and the Overview body.
 //!
-//! The workbench supplies matter and participation data through [`LawyerDetailView`]. The Team contact pop-ups
-//! use native browser controls, and the workbench write controls use plain forms.
+//! The workbench supplies matter and participation data through [`LawyerDetailView`]. The Overview opens
+//! jurisdiction and contact details in native dialogs, and the workbench write controls use plain forms.
 use chrono::NaiveDate;
 use dioxus::prelude::*;
 
@@ -503,6 +503,7 @@ fn upcoming_card(view: &LawyerDetailView, today: NaiveDate) -> Element {
 
 fn details_card(view: &LawyerDetailView) -> Element {
     let client = view.client_dris.join(", ");
+    let jurisdiction = view.jurisdiction.as_deref().unwrap_or("Not set");
     let resource = |kind: ResourceKind| {
         view.resources
             .resources
@@ -520,7 +521,7 @@ fn details_card(view: &LawyerDetailView) -> Element {
                 if let Some(entity) = &view.entity_name { dt { "Entity" } dd { "{entity}" } }
                 dt { "Brand" } dd { "{view.brand_name}" }
                 dt { "Jurisdiction" }
-                dd { match &view.jurisdiction { Some(name) => rsx! { "{name}" }, None => rsx! { span { class: "muted", "Not set" } } } }
+                dd { button { class: "nav-row-open matter-fact-open", r#type: "button", "command": "show-modal", "commandfor": "matter-jurisdiction", "aria-haspopup": "dialog", "{jurisdiction}" } }
                 dt { "Trust account" }
                 dd { match &view.trust_account { Some(name) => rsx! { "{name}" }, None => rsx! { span { class: "muted", "None: trust invoices are refused" } } } }
                 if let Some(jurisdiction) = &view.onboarding_jurisdiction {
@@ -539,6 +540,14 @@ fn details_card(view: &LawyerDetailView) -> Element {
                     dt { "Slack" } dd { a { class: "link", href: "{url}", target: "_blank", rel: "noopener", "Private channel" } }
                 }
             }
+            {matter_info_dialog("matter-jurisdiction", "Jurisdiction", rsx! {
+                dl { class: "facts",
+                    dt { "Matter jurisdiction" } dd { "{jurisdiction}" }
+                    if let Some(onboarding) = &view.onboarding_jurisdiction {
+                        dt { "Onboarding jurisdiction" } dd { "{onboarding}" }
+                    }
+                }
+            })}
         }
     }
 }
@@ -577,7 +586,7 @@ fn team_contact(
     let email = p.person_email.trim();
     rsx! {
         li {
-            button { class: "matter-team-contact", r#type: "button", "popovertarget": "{contact}", "aria-haspopup": "dialog",
+            button { class: "matter-team-contact", r#type: "button", "command": "show-modal", "commandfor": "{contact}", "aria-haspopup": "dialog",
                 if let Some(src) = &p.avatar_url {
                     img { class: "avatar", src: "{src}", alt: "", width: "28", height: "28" }
                 } else {
@@ -585,18 +594,28 @@ fn team_contact(
                 }
                 span { b { "{p.person_name}" } span { class: "meta", "{role}" } }
             }
-            div { class: "matter-team-popover", id: "{contact}", "popover": "auto", role: "dialog", "aria-labelledby": "{contact}-name",
-                div { class: "matter-team-popover-heading",
-                    b { id: "{contact}-name", "{p.person_name}" }
-                    button { class: "btn sm", r#type: "button", "popovertarget": "{contact}", "popovertargetaction": "hide", "aria-label": "Close contact", "Close" }
+            {matter_info_dialog(&contact, &p.person_name, rsx! {
+                dl { class: "facts",
+                    dt { "Role" } dd { "{role}" }
+                    dt { "Email" }
+                    dd {
+                        if email.is_empty() { "No email address on file." }
+                        else { a { class: "link", href: "mailto:{email}", "{email}" } }
+                    }
                 }
-                div { class: "meta", "{role}" }
-                if email.is_empty() {
-                    p { "No email address on file." }
-                } else {
-                    p { a { class: "link", href: "mailto:{email}", "{email}" } }
-                }
+            })}
+        }
+    }
+}
+
+fn matter_info_dialog(id: &str, title: &str, body: Element) -> Element {
+    rsx! {
+        dialog { id: "{id}", class: "matter-info-dialog", "closedby": "any", "aria-labelledby": "{id}-title",
+            header { class: "matter-info-dialog__heading",
+                h2 { id: "{id}-title", "{title}" }
+                button { class: "btn", r#type: "button", "command": "close", "commandfor": "{id}", "Close" }
             }
+            div { class: "matter-info-dialog__body", {body} }
         }
     }
 }
@@ -1653,7 +1672,9 @@ mod tests {
             "A dispute about donuts.",
             "Cruller LLC",
             "Guieb Shook",
-            "<dt>Jurisdiction</dt><dd>California</dd>",
+            r#"commandfor="matter-jurisdiction" aria-haspopup="dialog">California</button>"#,
+            r#"<dialog id="matter-jurisdiction" class="matter-info-dialog""#,
+            "<dt>Matter jurisdiction</dt><dd>California</dd>",
             "<dt>Trust account</dt><dd>CA IOLTA</dd>",
             "<dt>Onboarding jurisdiction</dt><dd>CA</dd>",
             r#"datetime="2026-01-02T03:04:05Z" data-local"#,
@@ -1668,8 +1689,8 @@ mod tests {
             "Extra card",
             r#"title="Nora Lead""#,
             r#"src="/app/people/abc/avatar""#,
-            r#"popovertarget="matter-contact-lead""#,
-            r#"id="matter-contact-lead""#,
+            r#"command="show-modal" commandfor="matter-contact-lead""#,
+            r#"<dialog id="matter-contact-lead" class="matter-info-dialog""#,
             r#"href="mailto:nora@example.test""#,
             "No email address on file.",
             ">PR</span>",

@@ -356,19 +356,6 @@ a.code:hover { background: var(--accent-soft); color: var(--accent-ink); }
 .matter-team-contact .avatar { object-fit: cover; }
 .matter-team-contact .meta { display: block; }
 .matter-team-contact:hover b { color: var(--accent); text-decoration: underline; }
-.matter-team-popover {
-  width: min(18rem, calc(100vw - 2rem)); padding: 12px 14px; color: var(--ink);
-  background: var(--surface); border: 1px solid var(--rule); border-radius: 11px; box-shadow: var(--shadow-2);
-  overflow-wrap: anywhere;
-}
-.matter-team-popover-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.matter-team-popover p { margin: 8px 0 0; }
-@supports (position-area: block-end) {
-  .matter-team-popover {
-    inset: auto; margin: 4px 0; position-area: block-end span-inline-end;
-    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
-  }
-}
 
 /* ---------- Calendar ---------- */
 .cal-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }

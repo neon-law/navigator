@@ -346,7 +346,7 @@
     syncNewKind(host);
     return true;
   }
-  // A document, contact, notation or court date has a page of its own: the drawer shows that page's content, under the
+  // A document, contact, notation or court date has a page of its own: the modal shows that page's content, under the
   // same access rules, with its address in ?open=. An item with neither page nor drawer carries its facts on its row
   // (item_drawer::facts). A matter and the sections are places, so they still open as pages.
   const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
@@ -373,6 +373,7 @@
     const scrim = el("div", "item-drawer-scrim");
     scrim.dataset.drawerClose = "true";
     const drawer = el("aside", wide ? "item-drawer item-drawer--record" : "item-drawer");
+    drawer.classList.add("item-drawer--modal");
     drawer.id = "item-drawer";
     drawer.setAttribute("role", "dialog");
     drawer.setAttribute("aria-modal", "true");
