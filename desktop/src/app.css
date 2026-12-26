@@ -104,6 +104,7 @@ button.tree-row {
     text-align: right;
     user-select: none;
 }
+.pdf { flex: 1; width: 100%; min-height: 0; border: 0; }
 .panel-message { padding: 24px; color: var(--quiet); }
 .panel-message h2 { margin: 0 0 6px; color: var(--foreground); font-size: 17px; }
 .panel-message p { margin: 0 0 12px; overflow-wrap: anywhere; }

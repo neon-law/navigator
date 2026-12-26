@@ -11,6 +11,8 @@ use rustix::fd::OwnedFd;
 use rustix::fs::{self, Dir, FileType, Mode, OFlags};
 
 const PREVIEW_LIMIT: u64 = 256 * 1024;
+const PDF_LIMIT: u64 = 256 * 1024 * 1024;
+const PDF_SIGNATURE: &[u8] = b"%PDF-";
 const DIR_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
@@ -59,6 +61,27 @@ pub struct Entry {
     pub path: PathBuf,
     pub name: String,
     pub directory: bool,
+}
+
+/// How the preview shows a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Preview {
+    Text(String),
+    /// The window loads the bytes through [`Workspace::pdf`].
+    Pdf,
+}
+
+fn invalid_data(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+/// `path` with the `home` folder written as `~`.
+#[must_use]
+pub fn home_label(path: &Path, home: &Path) -> String {
+    path.strip_prefix(home).map_or_else(
+        |_| path.display().to_string(),
+        |rest| Path::new("~").join(rest).display().to_string(),
+    )
 }
 
 #[derive(Clone)]
@@ -151,7 +174,7 @@ impl Workspace {
         Ok(entries)
     }
 
-    pub fn preview(&self, path: &Path) -> io::Result<String> {
+    fn file(&self, path: &Path) -> io::Result<File> {
         if !includes_file_path(path, false) {
             return Err(outside_view());
         }
@@ -175,24 +198,41 @@ impl Workspace {
             ));
         }
 
+        Ok(File::from(file))
+    }
+
+    pub fn preview(&self, path: &Path) -> io::Result<Preview> {
         let mut bytes = Vec::new();
-        File::from(file)
+        self.file(path)?
             .take(PREVIEW_LIMIT + 1)
             .read_to_end(&mut bytes)?;
+        if bytes.starts_with(PDF_SIGNATURE) {
+            return Ok(Preview::Pdf);
+        }
         if bytes.len() as u64 > PREVIEW_LIMIT {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "This file exceeds the 256 KiB preview limit",
-            ));
+            return Err(invalid_data("This file exceeds the 256 KiB preview limit"));
         }
         if bytes.contains(&0) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "This file is not plain text",
-            ));
+            return Err(invalid_data("This file is not plain text"));
         }
         String::from_utf8(bytes)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "This file is not UTF-8 text"))
+            .map(Preview::Text)
+            .map_err(|_| invalid_data("This file is not UTF-8 text"))
+    }
+
+    /// The bytes of a PDF the preview can show.
+    pub fn pdf(&self, path: &Path) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.file(path)?
+            .take(PDF_LIMIT + 1)
+            .read_to_end(&mut bytes)?;
+        if !bytes.starts_with(PDF_SIGNATURE) {
+            return Err(invalid_data("This file is not a PDF"));
+        }
+        if bytes.len() as u64 > PDF_LIMIT {
+            return Err(invalid_data("This PDF exceeds the 256 MiB preview limit"));
+        }
+        Ok(bytes)
     }
 }
 
@@ -237,7 +277,7 @@ mod tests {
         assert_eq!(names("sample/documents"), ["outline.md"]);
         assert_eq!(
             workspace.preview(Path::new("sample/README.md")).unwrap(),
-            "Hello\n"
+            Preview::Text("Hello\n".into())
         );
 
         for path in [
@@ -347,5 +387,50 @@ mod tests {
             let path = Path::new("sample/documents").join(file);
             assert!(workspace.preview(&path).is_err(), "{file}");
         }
+    }
+
+    #[test]
+    fn a_pdf_is_recognized_by_its_content_and_read_from_visible_paths_only() {
+        let root = tempfile::tempdir().unwrap();
+        let sample = root.path().join("sample");
+        fs::create_dir_all(sample.join("documents")).unwrap();
+        fs::create_dir_all(sample.join("notes")).unwrap();
+        let mut body = b"%PDF-1.7\n\0".to_vec();
+        body.resize(usize::try_from(PREVIEW_LIMIT).unwrap() + 1, 0xff);
+        fs::write(sample.join("documents/letter.pdf"), &body).unwrap();
+        fs::write(sample.join("documents/text.pdf"), "text").unwrap();
+        fs::write(sample.join("notes/private.pdf"), &body).unwrap();
+        symlink(
+            sample.join("notes/private.pdf"),
+            sample.join("documents/link.pdf"),
+        )
+        .unwrap();
+        let huge = File::create(sample.join("documents/huge.pdf")).unwrap();
+        io::Write::write_all(&mut &huge, PDF_SIGNATURE).unwrap();
+        huge.set_len(PDF_LIMIT + 1).unwrap();
+
+        let workspace = Workspace::open(root.path()).unwrap();
+        let letter = Path::new("sample/documents/letter.pdf");
+        assert_eq!(workspace.preview(letter).unwrap(), Preview::Pdf);
+        assert_eq!(workspace.pdf(letter).unwrap(), body);
+        for path in [
+            "documents/text.pdf",
+            "documents/link.pdf",
+            "documents/huge.pdf",
+            "notes/private.pdf",
+        ] {
+            let path = Path::new("sample").join(path);
+            assert!(workspace.pdf(&path).is_err(), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn the_home_folder_is_written_as_a_tilde() {
+        let home = Path::new("/synthetic/person");
+        assert_eq!(home_label(&home.join("Navigator"), home), "~/Navigator");
+        assert_eq!(
+            home_label(Path::new("/synthetic/personal"), home),
+            "/synthetic/personal"
+        );
     }
 }
