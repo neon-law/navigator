@@ -1114,7 +1114,7 @@ async fn record_entries(
         project_id: client.project_id(),
         project_code: code.to_string(),
     };
-    let mut queued = Counts::default();
+    let mut recorded_entries = Vec::new();
     for entry in entries {
         let recorded = async {
             let row = super::entries::post_entry(&coordinates, entry).await?;
@@ -1125,22 +1125,26 @@ async fn record_entries(
         .await;
         match recorded {
             Ok(row) => {
-                match services.enqueue(&coordinates, entry, &row).await {
-                    Ok(receipt) => queued.add(&receipt),
-                    Err(error) => {
-                        eprintln!("service list for {}: {error:#}", entry_label(entry));
-                        report.failures += 1;
-                    }
-                }
                 report.entries += 1;
                 println!(
                     "recorded docket entry {} ({})",
                     entry_label(&row),
                     row["id"].as_str().unwrap_or_default()
                 );
+                recorded_entries.push((entry, row));
             }
             Err(error) => {
                 eprintln!("docket entry {}: {error:#}", entry_label(entry));
+                report.failures += 1;
+            }
+        }
+    }
+    let mut queued = Counts::default();
+    for (entry, row) in recorded_entries {
+        match services.enqueue(&coordinates, entry, &row).await {
+            Ok(receipt) => queued.add(&receipt),
+            Err(error) => {
+                eprintln!("service list for {}: {error:#}", entry_label(entry));
                 report.failures += 1;
             }
         }
@@ -1729,6 +1733,52 @@ mod tests {
             .filter(|request| request.url.path().ends_with("/docket"))
             .map(|request| serde_json::from_slice(&request.body).unwrap())
             .collect()
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn every_docket_entry_is_recorded_before_queueing_any_service_list() {
+        use super::{docket_entry_body, record_entries, Lists};
+
+        let project_id = Uuid::now_v7();
+        let server = upload_server(project_id).await;
+        let _env = CredentialsEnv::logged_in(&server.uri());
+        let dir = checkout("host: navigator.example.com\nproject: acme\ndockets:\n  - 26-10042\n");
+        let bytes = std::fs::read(fixture("bankruptcy-transfer.eml")).unwrap();
+        let first = model::nef::parse_eml(&bytes).unwrap();
+        let mut second = model::nef::parse_eml(&bytes).unwrap();
+        second.doc_no = Some("30".into());
+        let lists = Lists::from_notices([("26-10042", &first), ("26-10042", &second)].into_iter());
+        let entries = [
+            docket_entry_body(&first, "26-10042").unwrap(),
+            docket_entry_body(&second, "26-10042").unwrap(),
+        ];
+        let mut report = Report::default();
+        record_entries(
+            dir.path(),
+            Some(&server.uri()),
+            "acme",
+            &entries,
+            &lists,
+            &mut report,
+        )
+        .await;
+        assert_eq!(report.entries, 2);
+        assert_eq!(report.failures, 0);
+        let requests = server.received_requests().await.unwrap();
+        let operations = requests
+            .iter()
+            .filter_map(|request| {
+                let path = request.url.path();
+                if path.ends_with("/docket") {
+                    Some("record")
+                } else if path.ends_with("/service-list") {
+                    Some("queue")
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(operations, ["record", "record", "queue", "queue"]);
     }
 
     #[tokio::test(flavor = "current_thread")]

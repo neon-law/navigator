@@ -4483,7 +4483,7 @@ async fn save_testimonial_door(
 
 async fn publish_testimonial_door(
     State(state): State<ApiState>,
-    LawyerSession(session): LawyerSession,
+    AdminSession(session): AdminSession,
     Path(testimonial_id): Path<Uuid>,
 ) -> Result<Response, ApiError> {
     Ok(testimonial_response(
@@ -4499,7 +4499,7 @@ async fn publish_testimonial_door(
 
 async fn unpublish_testimonial_door(
     State(state): State<ApiState>,
-    LawyerSession(session): LawyerSession,
+    AdminSession(session): AdminSession,
     Path(testimonial_id): Path<Uuid>,
 ) -> Result<Response, ApiError> {
     Ok(testimonial_response(
@@ -13455,6 +13455,8 @@ pub enum ApiError {
     /// hearing without a date, a date on a filing, or a document that is
     /// not this Project's.
     DocketInvalid(String),
+    /// A Person job for this Docket Entry already owns a different set of observations.
+    DocketServiceListConflict,
     /// A Service write the caller can correct: an unknown method, a
     /// non-date, a blank name, two recipient links, or a document that is
     /// not this Project's.
@@ -14681,6 +14683,10 @@ impl IntoResponse for ApiError {
                 StatusCode::CONFLICT,
                 Json(serde_json::json!({"error":"stale_deadline_disposition","message":"Review the current Deadline and matching Tasks before applying a disposition."})),
             ).into_response(),
+            Self::DocketServiceListConflict => conflict(
+                "service_list_receipt_conflict",
+                "A Person job already exists for this Docket Entry with different service-list observations. Review the additional observations before retrying.",
+            ),
             Self::DeadlineInvalid(message)
             | Self::EfilingInvalid(message)
             | Self::DocketInvalid(message)
@@ -15416,6 +15422,101 @@ mod tests {
             "GET /app/api/projects/{{id}} must stay read-only with respect to \
              repository/Drive provisioning"
         );
+    }
+
+    #[tokio::test]
+    async fn testimonial_api_requires_an_admin_tier_participant_and_current_public_consent() {
+        use store::persons::{NewPerson, Role};
+        use store::projects::{self, DriSide};
+        use store::test_support::{ensure_person, seed_project_on_firm, with_required_postgres};
+        use tower::ServiceExt;
+
+        with_required_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let project = seed_project_on_firm(&db, None, "Sample testimonial matter").await;
+            let mut people = Vec::new();
+            for (email, role, participates) in [
+                ("api-review-client@example.test", Role::Client, true),
+                ("api-review-lawyer@example.test", Role::Lawyer, true),
+                ("api-review-clerk@example.test", Role::Clerk, true),
+                ("api-review-admin@example.test", Role::Admin, true),
+                ("api-review-owner@example.test", Role::Owner, true),
+                ("api-review-outsider@example.test", Role::Admin, false),
+            ] {
+                let person = ensure_person(
+                    &db,
+                    &NewPerson::with_role("Synthetic reviewer", email, role),
+                )
+                .await;
+                if participates {
+                    projects::add_participation(&db, project.id, person.id, role.as_str())
+                        .await
+                        .unwrap();
+                }
+                people.push(person);
+            }
+            let (client, lawyer, clerk, admin, owner, outsider) = (
+                &people[0], &people[1], &people[2], &people[3], &people[4], &people[5],
+            );
+            projects::designate_dri(&db, project.id, client.id, DriSide::Client)
+                .await
+                .unwrap();
+            let save = |request_public| {
+                let db = &db;
+                let project_id = project.id;
+                async move {
+                    store::testimonials::save_for_client_dri(
+                        db,
+                        client.id,
+                        project_id,
+                        &store::testimonials::TestimonialSubmission {
+                            quote: "A sample testimonial.",
+                            attribution_label: None,
+                            request_public,
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .id
+                }
+            };
+            let testimonial = save(false).await;
+            let app = super::routes()
+                .with_state(crate::expense_forms::tests::api_state(db.clone()).await);
+            let change = |action: &str, person: &store::persons::Person| {
+                let mut session = crate::SessionData::fresh(&person.email, person.role);
+                session.person_id = Some(person.id);
+                let request = axum::http::Request::post(format!(
+                    "/app/api/testimonials/{testimonial}/{action}"
+                ))
+                .extension(session)
+                .body(axum::body::Body::empty())
+                .unwrap();
+                let router = app.clone();
+                async move { router.oneshot(request).await.unwrap().status() }
+            };
+            for (actor, expected) in [
+                (lawyer, axum::http::StatusCode::FORBIDDEN),
+                (clerk, axum::http::StatusCode::FORBIDDEN),
+                (client, axum::http::StatusCode::FORBIDDEN),
+                (outsider, axum::http::StatusCode::NOT_FOUND),
+            ] {
+                assert_eq!(change("publish", actor).await, expected);
+                assert_eq!(change("unpublish", actor).await, expected);
+            }
+            for actor in [admin, owner] {
+                assert_eq!(
+                    change("publish", actor).await,
+                    axum::http::StatusCode::CONFLICT
+                );
+            }
+            assert_eq!(save(true).await, testimonial);
+            for actor in [admin, owner] {
+                assert_eq!(change("publish", actor).await, axum::http::StatusCode::OK);
+                assert_eq!(change("unpublish", actor).await, axum::http::StatusCode::OK);
+            }
+        })
+        .await;
     }
 
     #[test]

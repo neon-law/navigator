@@ -92,7 +92,7 @@ pub async fn for_person_project(
 ///
 /// The participation row is the authorization boundary. A client request can
 /// grant consent, but it can never publish: every client write clears
-/// `published_at`, requiring a fresh lawyer/admin approval after an edit.
+/// `published_at`, requiring a fresh Admin or Owner approval after an edit.
 pub async fn save_for_client_dri(
     application_store: &ApplicationStore,
     person_id: Uuid,
@@ -158,19 +158,13 @@ async fn firm_actor_can_publish(
     actor_role: persons::Role,
     project_id: Uuid,
 ) -> Result<bool, TestimonialError> {
-    if !actor_role.is_lawyer_tier() {
+    if !actor_role.is_admin_tier() {
         return Ok(false);
     }
     let Some(actor_person_id) = actor_person_id else {
         return Ok(false);
     };
-    Ok(
-        projects::participation_for_person(application_store, actor_person_id, project_id)
-            .await?
-            .is_some_and(|row| {
-                !projects::PARTICIPATION_CLIENT_SIDE.contains(&row.participation.as_str())
-            }),
-    )
+    Ok(projects::has_firm_participation(application_store, actor_person_id, project_id).await?)
 }
 
 /// Approve a consented testimonial for the public homepage.
@@ -196,12 +190,7 @@ pub async fn publish(
     if current.consented_at.is_none() {
         return Err(TestimonialError::NotConsented);
     }
-    update_publication(
-        application_store,
-        testimonial_id,
-        Some(chrono::Utc::now().to_rfc3339()),
-    )
-    .await
+    update_publication(&current, Some(chrono::Utc::now())).await
 }
 
 /// Remove a testimonial from the public homepage while preserving the client's
@@ -225,7 +214,7 @@ pub async fn unpublish(
     {
         return Err(TestimonialError::NotAuthorized);
     }
-    update_publication(application_store, testimonial_id, None).await
+    update_publication(&current, None).await
 }
 
 async fn find_by_id(
@@ -237,14 +226,32 @@ async fn find_by_id(
 }
 
 async fn update_publication(
-    _application_store: &ApplicationStore,
-    testimonial_id: Uuid,
-    published_at: Option<String>,
+    current: &Testimonial,
+    published_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<Testimonial, TestimonialError> {
     let pg = matter::authority_for("testimonial").await?;
-    let value: Option<serde_json::Value> = sqlx::query_scalar("UPDATE testimonial AS t SET published_at = $2, updated_at = now() WHERE id = $1 AND ($2::timestamptz IS NULL OR consented_at IS NOT NULL) RETURNING to_jsonb(t)")
-            .bind(testimonial_id).bind(published_at.as_deref().map(chrono::DateTime::parse_from_rfc3339).transpose().map_err(|_| TestimonialError::WriteReturnedNothing)?)
-            .fetch_optional(pg.pool()).await.map_err(matter::MatterAuthorityError::from)?;
+    // A client edit can replace the consent after the authorization read but
+    // before this update. Publish only the content and consent we approved.
+    let approved_consent = current
+        .consented_at
+        .as_deref()
+        .map(chrono::DateTime::parse_from_rfc3339)
+        .transpose()
+        .map_err(|_| TestimonialError::WriteReturnedNothing)?;
+    let value: Option<serde_json::Value> = sqlx::query_scalar(
+        "UPDATE testimonial AS t SET published_at = $2, updated_at = now()
+         WHERE id = $1 AND ($2::timestamptz IS NULL OR (
+             consented_at = $3 AND quote = $4 AND attribution_label IS NOT DISTINCT FROM $5
+         )) RETURNING to_jsonb(t)",
+    )
+    .bind(current.id)
+    .bind(published_at)
+    .bind(approved_consent)
+    .bind(&current.quote)
+    .bind(&current.attribution_label)
+    .fetch_optional(pg.pool())
+    .await
+    .map_err(matter::MatterAuthorityError::from)?;
     value
         .map(serde_json::from_value)
         .transpose()
