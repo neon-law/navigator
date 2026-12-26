@@ -223,7 +223,8 @@ pub async fn reconcile_repository(
             .len(),
         None => 0,
     };
-    let (pin, pinned_version, manifest) = read_pin(forge, &project.code, runtime_version).await;
+    let (pin, pinned_version, manifest) =
+        read_pin(forge, project_id, &project.code, runtime_version).await?;
     let update = match (governed, pin, manifest) {
         (Some(governed), PinStatus::Stale, Some(manifest)) => {
             Some(propose_update(governed, &project.code, &manifest, runtime_version).await?)
@@ -281,17 +282,24 @@ async fn propose_update(
         .map_err(WorkflowStepError::retryable)
 }
 
-/// Read the repository's `navigator.yaml` `version:` and grade it, keeping
-/// the text for a version update. A forge error, a missing file, or a
-/// manifest that does not parse is `unreadable`; none of them fails the
-/// sweep.
+/// Read the repository's `navigator.yaml` `version:`, record it on the
+/// Project, and grade it, keeping the text for a version update. A forge
+/// error, a missing file, or a manifest that does not parse is `unreadable`;
+/// none of them fails the sweep. A forge error leaves the recorded version
+/// alone, because it says nothing about what the repository pins.
 async fn read_pin(
     forge: &dyn ForgeService,
+    project_id: Uuid,
     project_code: &str,
     runtime_version: &str,
-) -> (PinStatus, Option<String>, Option<String>) {
+) -> Result<(PinStatus, Option<String>, Option<String>), WorkflowStepError> {
     let contents = match forge.read_file(project_code, MANIFEST).await {
-        Ok(contents) => contents,
+        Ok(contents) => {
+            store::projects::record_manifest(project_id, contents.as_deref())
+                .await
+                .map_err(WorkflowStepError::retryable)?;
+            contents
+        }
         Err(error) => {
             tracing::warn!(%error, "Project repository manifest could not be read");
             None
@@ -301,7 +309,7 @@ async fn read_pin(
         .as_deref()
         .and_then(|contents| pinned_version(contents).ok().flatten());
     let status = pin_status(pinned.as_deref(), runtime_version);
-    (status, pinned, contents)
+    Ok((status, pinned, contents))
 }
 
 #[cfg(test)]

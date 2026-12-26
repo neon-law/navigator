@@ -247,6 +247,9 @@ async fn registered_nightly_retry_adopts_one_repository_in_the_same_run() {
         .await
         .unwrap();
     assert!(project.repository_url.is_none());
+    provider
+        .forge
+        .set_file(&project.code, "navigator.yaml", "version: 26.10.21\n");
 
     let context = Context::new(
         application_store.clone(),
@@ -295,6 +298,11 @@ async fn registered_nightly_retry_adopts_one_repository_in_the_same_run() {
     assert_eq!(
         project.repository_url.as_deref(),
         Some(accepted.url.as_str())
+    );
+    assert_eq!(
+        project.navigator_version.as_deref(),
+        Some("26.10.21"),
+        "the repository's pin, not the worker's own release"
     );
 }
 

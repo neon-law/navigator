@@ -33,7 +33,9 @@ include work not yet implemented.
   week's calendar events.
 - `repository` — create or adopt the private repository on the Firm's Forgejo, reconcile its [Repository
   Governance](repository-governance.md), and open an update pull request when its `navigator.yaml` `version:` pin is
-  stale. Nothing is pushed to `main`, and participation is never copied onto the forge.
+  stale. It records the pin it reads as the Project's [Navigator
+  version](../project-repositories.md#the-navigator-version-a-project-uses). Nothing is pushed to `main`, and
+  participation is never copied onto the forge.
 - `calendar` — create or adopt the Firm's private [Project Calendar](project-calendar.md), mirror its stored
   [Deadlines](deadline.md), and reconcile access and event titles against current assignments, under the same Project
   write lock as the on-demand mirror. A failed child does not stop the Slack notice.

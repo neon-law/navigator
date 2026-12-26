@@ -25,6 +25,7 @@ enum Event {
     Project {
         code: String,
         state: ProjectState,
+        navigator_version: Option<String>,
         message: Option<String>,
     },
     Pass {
@@ -98,7 +99,19 @@ impl ProjectState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Project {
     pub state: ProjectState,
+    /// The Navigator release the Project's repository pins, never this app's own.
+    pub navigator_version: Option<String>,
     pub message: Option<String>,
+}
+
+impl Project {
+    #[must_use]
+    pub fn version_label(&self) -> String {
+        self.navigator_version.as_ref().map_or_else(
+            || "Navigator version unknown".into(),
+            |version| format!("Navigator {version}"),
+        )
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -152,9 +165,14 @@ impl Status {
             Event::Project {
                 code,
                 state,
+                navigator_version,
                 message,
             } => {
-                let project = Project { state, message };
+                let project = Project {
+                    state,
+                    navigator_version,
+                    message,
+                };
                 self.projects.insert(code.clone(), project.clone());
                 self.seen.insert(code, project);
             }
@@ -299,6 +317,19 @@ mod tests {
         }
         let none = after(&[r#"{"event":"pass","projects":0}"#]);
         assert_eq!(none.headline(), "No open Projects");
+    }
+
+    #[test]
+    fn a_project_names_the_version_its_repository_pins_or_that_it_is_unknown() {
+        let status = after(&[
+            r#"{"event":"project","code":"one","state":"synced","navigator_version":"26.12.1"}"#,
+            BLOCKED,
+        ]);
+        assert_eq!(status.projects["one"].version_label(), "Navigator 26.12.1");
+        assert_eq!(
+            status.projects["two"].version_label(),
+            "Navigator version unknown"
+        );
     }
 
     #[test]

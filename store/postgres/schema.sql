@@ -9352,3 +9352,8 @@ CREATE TABLE inbox_message_note (
     inserted_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX inbox_message_note_message ON inbox_message_note (message_id, inserted_at);
+
+-- Migration: 20261226210000_project_navigator_version.sql
+-- The Navigator release a Project's repository pins: the top-level `version:` of the navigator.yaml on its main
+-- branch, as the main-push webhook or the Nightly Project Update last read it. NULL until one of them reads a pin.
+ALTER TABLE project ADD COLUMN navigator_version TEXT;

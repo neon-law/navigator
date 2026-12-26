@@ -533,6 +533,8 @@ fn details_card(view: &LawyerDetailView) -> Element {
                 if let Some(at) = &view.last_committed_at {
                     dt { "Last commit" } dd { crate::components::LocalTime { at: at.clone() } }
                 }
+                dt { "Navigator version" }
+                dd { match &view.navigator_version { Some(version) => rsx! { "{version}" }, None => rsx! { span { class: "muted", "Unknown" } } } }
                 if let Some(url) = calendar {
                     dt { "Calendar" } dd { a { class: "link", href: "{url}", target: "_blank", rel: "noopener", "{view.code}" } " " span { class: "muted", "(Google)" } }
                 }
@@ -1600,6 +1602,7 @@ mod tests {
             client_dris: vec!["Casey Client".into()],
             opened_at: "2026-01-02T03:04:05Z".into(),
             last_committed_at: Some("2026-12-01T00:00:00Z".into()),
+            navigator_version: Some("26.12.1".into()),
             missing_offboarding_letter: true,
             wip: Some("$1,200.00".into()),
             trust: crate::portal_project_detail::TrustView {
@@ -1677,6 +1680,7 @@ mod tests {
             "<dt>Matter jurisdiction</dt><dd>California</dd>",
             "<dt>Trust account</dt><dd>CA IOLTA</dd>",
             "<dt>Onboarding jurisdiction</dt><dd>CA</dd>",
+            "<dt>Navigator version</dt><dd>26.12.1</dd>",
             r#"datetime="2026-01-02T03:04:05Z" data-local"#,
             "Casey Client",
             "https://calendar.example.com/m",
@@ -1728,6 +1732,12 @@ mod tests {
             "{html}"
         );
         assert!(!html.contains("About this matter"), "{html}");
+        assert!(
+            html.contains(
+                r#"<dt>Navigator version</dt><dd><span class="muted">Unknown</span></dd>"#
+            ),
+            "{html}"
+        );
     }
 
     #[test]

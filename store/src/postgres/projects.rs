@@ -108,6 +108,7 @@ pub(super) fn row(row: &sqlx::postgres::PgRow) -> Result<Project, ProjectError> 
             .try_get::<Option<chrono::NaiveDate>, _>("plan_closed_on")?
             .map(|date| date.to_string()),
         kit_version: row.try_get("kit_version")?,
+        navigator_version: row.try_get("navigator_version")?,
         inserted_at: time("inserted_at")?,
         updated_at: time("updated_at")?,
     })
@@ -530,6 +531,24 @@ pub(crate) async fn update_on(
         .transpose()
 }
 
+/// Record the release a Project's repository pins. An unchanged release writes
+/// nothing, so a nightly read leaves `updated_at` alone.
+pub(crate) async fn set_navigator_version_on(
+    pg: &PostgresDb,
+    id: Uuid,
+    version: Option<&str>,
+) -> Result<(), ProjectError> {
+    sqlx::query(
+        "UPDATE project SET navigator_version=$2, updated_at=clock_timestamp() \
+         WHERE id=$1 AND navigator_version IS DISTINCT FROM $2",
+    )
+    .bind(id)
+    .bind(version)
+    .execute(pg.pool())
+    .await?;
+    Ok(())
+}
+
 /// Add a Legal Plan link while the Project still has the expected owner and no plan.
 pub(crate) async fn link_legal_plan_on(
     pg: &PostgresDb,
@@ -685,14 +704,14 @@ pub(crate) async fn restore_on(
         internal_slack_channel_id, private_notion_page_url, shared_notion_page_url, calendar_timezone,
         calendar_id, booking_url, onboarding_jurisdiction, client_dri_person_id, legal_plan_id,
         plan_member_id, plan_case_number, benefit_code, plan_matter_type, plan_state, plan_assigned_on,
-        plan_accepted_on, plan_closed_on, kit_version, inserted_at, updated_at)
+        plan_accepted_on, plan_closed_on, kit_version, navigator_version, inserted_at, updated_at)
         SELECT id, code, name, status, brand, entity_id, firm_id, jurisdiction_id, description,
         drive_folder_id, repository_url, git_initialized_at, forge_provisioned_at, closed_at,
         closure_reason, internal_slack_channel_url, external_slack_channel_url,
         internal_slack_channel_id, private_notion_page_url, shared_notion_page_url, calendar_timezone,
         calendar_id, booking_url, onboarding_jurisdiction, client_dri_person_id, legal_plan_id,
         plan_member_id, plan_case_number, benefit_code, plan_matter_type, plan_state, plan_assigned_on,
-        plan_accepted_on, plan_closed_on, kit_version, inserted_at, updated_at FROM
+        plan_accepted_on, plan_closed_on, kit_version, navigator_version, inserted_at, updated_at FROM
         jsonb_populate_record(NULL::project, $1)
         ON CONFLICT DO NOTHING",
     )

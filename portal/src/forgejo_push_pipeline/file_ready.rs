@@ -1,8 +1,10 @@
-//! File-Ready notices for revisions that land on a Project's main branch.
+//! What a push to a Project's main branch updates: the Navigator version its
+//! manifest pins, then File-Ready notices for the revisions that landed.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use cloud::forge::ForgeService as _;
 use cloud::ForgejoForge;
 use model::document_pointers::{documents_path, DocumentPointer};
 use serde_json::Value;
@@ -42,6 +44,15 @@ impl JjPushPipeline {
         let token = self.credentials.forgejo_token(project.id).await?;
         let forge = ForgejoForge::new(root, owner, &token)
             .map_err(|_| "Could not build the Firm's Forgejo client")?;
+        // Main's current manifest, not the pushed commit's: a late redelivery
+        // must not put an older release back.
+        let manifest = forge
+            .read_file(code, rules::project_manifest::FILE)
+            .await
+            .map_err(|_| "Could not read the Project's navigator.yaml from Forgejo")?;
+        store::projects::record_manifest(project.id, manifest.as_deref())
+            .await
+            .map_err(|_| "Could not record the Project's Navigator version")?;
         let ready = ready_pointers(&forge, code, before, after).await?;
         if ready.is_empty() {
             return self.skip_file_ready(receipt).await;
@@ -533,6 +544,45 @@ mod tests {
                 .mount(&scene.slack)
                 .await;
             scene.deliver().await.unwrap();
+        })
+        .await;
+    }
+
+    /// The version is main's own pin. A read Forgejo refuses fails the push for redelivery and keeps the last one.
+    #[tokio::test]
+    async fn a_main_push_records_the_navigator_version_its_manifest_pins() {
+        store::test_support::with_postgres(async {
+            let scene = scene(None).await;
+            scene.landed(json!([]), "").await;
+            let recorded = async || {
+                store::projects::find_by_id(
+                    &store::application_store::ApplicationStore::uninitialized(),
+                    scene.project.id,
+                )
+                .await
+                .unwrap()
+                .unwrap()
+                .navigator_version
+            };
+            let manifest = async |response: ResponseTemplate| {
+                Mock::given(method("GET"))
+                    .and(path(scene.repo("raw/navigator.yaml")))
+                    .respond_with(response)
+                    .up_to_n_times(1)
+                    .mount(&scene.forgejo)
+                    .await;
+            };
+            assert_eq!(recorded().await, None);
+            manifest(ResponseTemplate::new(200).set_body_string("version: 26.12.1\n")).await;
+            scene.deliver().await.unwrap();
+            assert_eq!(recorded().await.as_deref(), Some("26.12.1"));
+
+            manifest(ResponseTemplate::new(403)).await;
+            assert_eq!(
+                scene.deliver().await.unwrap_err(),
+                "Could not read the Project's navigator.yaml from Forgejo"
+            );
+            assert_eq!(recorded().await.as_deref(), Some("26.12.1"));
         })
         .await;
     }

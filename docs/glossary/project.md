@@ -33,6 +33,8 @@ determines its trust account for [billing](../stripe-billing.md#stripe-draft-rou
 [Pointers](pointer.md). The repository URL, forge provisioning, and Git initialization determine `source_state` as
 `not_enabled`, `unknown`, `attached`, or `initialized`. `pending` and `failed` are reserved. The checkout gate verifies
 coordinates against the live Project. Release preparation and repository push refresh them for review.
+`navigator_version` is the [Navigator version the repository
+pins](../project-repositories.md#the-navigator-version-a-project-uses), or empty while it is unknown.
 
 **Documents.** Legal files live in private storage as [Assets](asset.md). [Drive ingest](drive-ingest.md) admits files
 from Google Drive. Archives survive deletion of the Project's rows.
