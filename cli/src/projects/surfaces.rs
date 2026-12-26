@@ -42,7 +42,7 @@ fn first_line(body: &str) -> &str {
     body.lines().next().unwrap_or_default().trim()
 }
 
-/// Resolve a Project code to its id through `GET /app/api/projects`, the same
+/// Resolve a Project code or UUID to its id through `GET /app/api/projects`, the same
 /// door `navigator project close` reads. The reconcile door itself
 /// takes an id, not a code, because a Project code is not guaranteed unique
 /// across the id space at the route layer the way it is at the store layer.
@@ -66,9 +66,10 @@ pub(super) async fn resolve_visible_project(
     // it is read out of the same clap `Commands` enum a `Secrets` variant
     // lives on, which CodeQL's cleartext-logging query treats as tainted —
     // see `stderr_does_not_echo_the_cli_project_argument` below.
+    let project_id = Uuid::parse_str(project_code).ok();
     let mut matching = projects
         .into_iter()
-        .filter(|project| project.code == project_code);
+        .filter(|project| project.code == project_code || Some(project.id) == project_id);
     let Some(project) = matching.next() else {
         let error = match crate::login::fetch_whoami(base, token).await {
             Ok(identity) => anyhow!(
@@ -247,6 +248,10 @@ mod tests {
             .expect("acme is in the visible list");
 
         assert_eq!(id.to_string(), "22222222-2222-2222-2222-222222222222");
+        let by_uuid = resolve_project_id(&server.uri(), "a-token", &id.to_string())
+            .await
+            .expect("the UUID names the same visible Project");
+        assert_eq!(by_uuid, id);
     }
 
     /// The one place a caller might expect the CLI's own argument to be quoted
