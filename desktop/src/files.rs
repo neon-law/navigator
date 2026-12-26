@@ -653,7 +653,7 @@ mod tests {
     fn a_file_that_is_not_synced_says_how_to_get_it() {
         let root = tempfile::tempdir().unwrap();
         fs::create_dir_all(root.path().join("sample/documents")).unwrap();
-        let workspace = Workspace::open(root.path()).unwrap();
+        let workspace = Workspace::open(root.path(), View::Projects).unwrap();
         let error = workspace
             .preview(Path::new("sample/documents/absent.pdf"))
             .unwrap_err();

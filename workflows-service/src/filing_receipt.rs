@@ -62,9 +62,11 @@ impl FilingReceipts {
     /// Send one receipt for the filed message, or for its filed attachment
     /// `document`. The filing has already landed, so a failure is only logged.
     pub async fn send(&self, approval: &FilingApproval, document: Option<Uuid>) {
-        if self.try_send(approval, document).await.is_err() {
-            tracing::warn!(message_id = %approval.message_id, "Inbox filing receipt was not sent");
-        }
+        let id = approval.message_id;
+        let _ = self
+            .try_send(approval, document)
+            .await
+            .inspect_err(|_| tracing::warn!(message_id = %id, "Inbox filing receipt was not sent"));
     }
 
     async fn try_send(
