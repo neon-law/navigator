@@ -58,7 +58,7 @@ use crate::session::SessionScope;
 use crate::SessionData;
 use relationship_log_api::{
     graph_with_observations, has_relationship_log_membership, may_view_firm_graph,
-    record_relationship_observation,
+    record_entity_role, record_relationship_edge, record_relationship_observation,
 };
 
 /// Client-safe Project payload. Firm-private integration coordinates never
@@ -1573,6 +1573,8 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ("GET", "/app/api/projects/{id}/references", get(project_reference_api::list)),
         ("PATCH", "/app/api/projects/{id}/references", patch(project_reference_api::change)),
         ("POST", "/app/api/graph/relationship-log", post(record_relationship_observation)),
+        ("POST", "/app/api/graph/relationships", post(record_relationship_edge)),
+        ("POST", "/app/api/graph/entity-roles", post(record_entity_role)),
         ("GET", "/app/api/graph/project/{id}", get(project_graph)),
         ("GET", "/app/api/graph/lawyer/{id}", get(lawyer_graph)),
         ("GET", "/app/api/graph/firm/{id}", get(firm_graph)),

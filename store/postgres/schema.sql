@@ -9318,3 +9318,22 @@ ALTER TABLE firm ADD CONSTRAINT firm_plan_contact_email_format CHECK (plan_conta
 -- Migration: 20261226003000_project_close_task_event_source.sql
 ALTER TABLE project_task_events DROP CONSTRAINT project_task_events_source_check;
 ALTER TABLE project_task_events ADD CONSTRAINT project_task_events_source_check CHECK (source IN ('google', 'forgejo', 'project_close'));
+
+-- Migration: 20261226160000_preserve_explicit_relationship_attribution.sql
+CREATE OR REPLACE FUNCTION attribute_project_relationship() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.firm_id IS NOT NULL THEN
+        RETURN NEW;
+    END IF;
+    SELECT l.actor_person_id, l.project_id, p.firm_id
+    INTO NEW.actor_person_id, NEW.project_id, NEW.firm_id
+    FROM relationship_log l
+    JOIN project p ON p.id = l.project_id
+    WHERE l.id::text = NEW.source_id #>> '{}'
+      AND l.subject_type = 'project' AND l.subject_id = l.project_id
+      AND l.action = 'adversity_recorded'
+    FOR SHARE OF p;
+    RETURN NEW;
+END
+$$;

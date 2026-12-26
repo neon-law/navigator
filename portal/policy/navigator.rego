@@ -155,12 +155,20 @@ route_allow if {
 
 ci_matter_content_denied if {
     input.session.source == "ci"
-    input.path == ["app", "api", "graph", "relationship-log"]
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "graph"
+    input.path[3] in {"relationship-log", "relationships", "entity-roles"}
+    count(input.path) == 4
 }
 
-# A signed-in lawyer records observations in a Firm or its Project.
+# A signed-in lawyer records observations, Relationship Edges, and Person-Entity Roles.
 route_allow if {
-    input.path == ["app", "api", "graph", "relationship-log"]
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "graph"
+    input.path[3] in {"relationship-log", "relationships", "entity-roles"}
+    count(input.path) == 4
     input.method == "POST"
     is_lawyer(input.session)
 }
