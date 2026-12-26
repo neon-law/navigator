@@ -1812,6 +1812,7 @@ mod tests {
                 store::projects::designate_dri(&db, p.id, lawyer, store::projects::DriSide::Lawyer)
                     .await
                     .unwrap();
+                store::test_support::seed_signed_onboarding(&db, p.id, lawyer).await;
             }
             let plan_id: Uuid = sqlx::query_scalar(
                 "INSERT INTO legal_plan (firm_id,name,acceptance_sla_hours,turnaround_sla_days) \
@@ -2187,6 +2188,17 @@ mod tests {
                 "cur"
             );
             assert_eq!(rate_text(None), "No default rate");
+            store::test_support::hide_table(&pg, "onboarding_signature_evidence").await;
+            let unavailable = serve(
+                ViewerRole::Admin,
+                Some(lawyer),
+                "",
+                db.clone(),
+                get_billing_matters(),
+            )
+            .await;
+            assert!(unavailable.is_err());
+            store::test_support::restore_table(&pg, "onboarding_signature_evidence").await;
             // A matter or firm deleted while the page loads is named plainly or left out.
             for (before, gone) in [
                 (

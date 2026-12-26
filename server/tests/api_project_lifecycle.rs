@@ -396,6 +396,7 @@ async fn routine_close_allows_a_project_without_claims() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // Exercise the complete transaction, including rollback and retry.
 async fn closing_a_project_requires_confirmation_and_audits_open_work_once() {
     use serde_json::json;
     use store::tasks::{self, NewProjectTask, TaskOutcome, TaskState};
@@ -405,20 +406,16 @@ async fn closing_a_project_requires_confirmation_and_audits_open_work_once() {
         fx.participate().await;
         fx.activate_for_close().await;
         let db = store::test_support::uninitialized_store();
-        let task = tasks::create(
-            &fx.pg,
-            fx.project,
-            fx.lawyer,
-            &NewProjectTask {
-                title: "Synthetic follow-up".into(),
-                body: None,
-                assignee_id: Some(fx.lawyer),
-                due_on: None,
-                filing: None,
-            },
-        )
-        .await
-        .unwrap();
+        let input = NewProjectTask {
+            title: "Synthetic follow-up".into(),
+            body: None,
+            assignee_id: Some(fx.lawyer),
+            due_on: None,
+            filing: None,
+        };
+        let task = tasks::create(&fx.pg, fx.project, fx.lawyer, &input)
+            .await
+            .unwrap();
         let deadline = Uuid::now_v7();
         sqlx::query(
             "INSERT INTO project_deadlines
@@ -489,7 +486,26 @@ async fn closing_a_project_requires_confirmation_and_audits_open_work_once() {
         assert_eq!(history.len(), 2);
         assert_eq!(history[1].source.as_deref(), Some("project_close"));
         assert_eq!(history[1].actor_person_id, Some(fx.lawyer));
-        assert!(tasks::undo_done(&fx.pg, task.id, fx.lawyer).await.is_err());
+        let undo = tasks::undo_done(&fx.pg, task.id, fx.lawyer).await;
+        assert!(
+            matches!(
+                undo,
+                Err(tasks::ProjectTaskError::Invalid(
+                    "Tasks can only be reopened on an open Project."
+                ))
+            ),
+            "{undo:?}"
+        );
+        let create = tasks::create(&fx.pg, fx.project, fx.lawyer, &input).await;
+        assert!(
+            matches!(
+                create,
+                Err(tasks::ProjectTaskError::Invalid(
+                    "Tasks can only be added to an open Project."
+                ))
+            ),
+            "{create:?}"
+        );
         assert!(store::project_deadlines::reopen(&db, fx.project, deadline)
             .await
             .is_err());

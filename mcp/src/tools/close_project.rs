@@ -76,7 +76,7 @@ pub async fn call(
     scope: &ReadScope,
     arguments: &Value,
 ) -> Result<Value, ToolError> {
-    use store::projects::{self, ProjectTransitionError, Transition};
+    use store::projects::{self, Transition};
     let args: Args = super::decode_args(arguments)?;
     if !args.attestation.unwrap_or(false) {
         return Err(ToolError::InvalidArguments(
@@ -120,15 +120,7 @@ pub async fn call(
         args.close_deadlines,
     )
     .await
-    .map_err(|error| match error {
-        ProjectTransitionError::Command(error) => refusal(args.project_id, error),
-        ProjectTransitionError::CloseWorkUnconfirmed => ToolError::InvalidArguments(
-            "Confirm the open work closeout with close_deadlines=cancel or close_deadlines=complete.".into(),
-        ),
-        ProjectTransitionError::LegalPlanPaymentPending(_) => {
-            ToolError::InvalidArguments("Legal Plan payment is pending.".into())
-        }
-    })?;
+    .map_err(|error| transition_refusal(args.project_id, error))?;
 
     let summary = format!(
         "Closed project id={} ({}, status={}, closed_at={}).",
@@ -147,6 +139,19 @@ pub async fn call(
             "closure_reason": closed.closure_reason,
         }
     }))
+}
+
+fn transition_refusal(id: uuid::Uuid, error: store::projects::ProjectTransitionError) -> ToolError {
+    use store::projects::ProjectTransitionError;
+    match error {
+        ProjectTransitionError::Command(error) => refusal(id, error),
+        ProjectTransitionError::CloseWorkUnconfirmed => ToolError::InvalidArguments(
+            "Confirm the open work closeout with close_deadlines=cancel or close_deadlines=complete.".into(),
+        ),
+        ProjectTransitionError::LegalPlanPaymentPending(_) => {
+            ToolError::InvalidArguments("Legal Plan payment is pending.".into())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -234,7 +239,7 @@ mod tests {
             });
             assert!(matches!(call(&application_store, &scope, &close).await,
                 Err(ToolError::InvalidArguments(message)) if message.contains("close_deadlines")));
-            close["close_deadlines"] = json!("cancel");
+            close["close_deadlines"] = json!("complete");
             let result = call(&application_store, &scope, &close).await.expect("close project");
             let task = store::tasks::find_by_id(&pg, task.id).await.unwrap();
             assert_eq!(task.state, store::tasks::TaskState::Done);
@@ -251,6 +256,24 @@ mod tests {
                 .parse()
                 .expect("RFC 3339 close time");
             assert_eq!(closed_at, effective_at);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn closeout_confirmation_requires_authorized_project_access() {
+        store::test_support::with_postgres(async {
+            let db = crate::test_fixtures::handle();
+            let id = project(&db).await;
+            let actor = store::test_support::dri_person(&db).await;
+            let caller = ReadScope::Membership { person_id: actor, role: store::persons::Role::Lawyer };
+            let args = json!({"project_id":id,"attestation":true,"reason":"pitch_declined","close_deadlines":"cancel"});
+            assert!(matches!(call(&db, &ReadScope::Deployment, &args).await, Err(ToolError::Forbidden(_))));
+            assert!(matches!(call(&db, &caller, &args).await, Err(ToolError::NotFound(_))));
+            let pg = db.postgres().await.unwrap();
+            store::test_support::hide_table(&pg, "person_project_role").await;
+            assert!(matches!(call(&db, &caller, &args).await, Err(ToolError::Database(_))));
+            store::test_support::restore_table(&pg, "person_project_role").await;
         })
         .await;
     }
@@ -357,5 +380,11 @@ mod tests {
             let refused = super::refusal(project, error);
             assert_eq!(format!("{refused:?}"), format!("{expected:?}"));
         }
+        let pending = store::projects::ProjectTransitionError::LegalPlanPaymentPending(vec![
+            "Synthetic claim".into(),
+        ]);
+        assert!(
+            matches!(super::transition_refusal(project, pending), ToolError::InvalidArguments(message) if message == "Legal Plan payment is pending.")
+        );
     }
 }

@@ -441,7 +441,7 @@ pub fn Shell(
         div { class: "shell", id: "shell",
             aside { class: "sidebar", "aria-label": "Application",
                 div { class: "logo",
-                    button { class: "sidebar-toggle", r#type: "button", "data-act": "nav-compact",
+                    button { class: "nav-sidebar-toggle", r#type: "button", "data-act": "nav-compact",
                         "aria-label": "Compact sidebar", "aria-pressed": "false", title: "Toggle compact sidebar",
                         span { "aria-hidden": "true", dangerous_inner_html: LOGO }
                     }

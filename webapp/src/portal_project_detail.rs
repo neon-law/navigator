@@ -1826,7 +1826,7 @@ mod render_tests {
             ..ProjectDetailView::default()
         });
         assert!(
-            nested.contains(r#"/download">complaint.pdf</a>"#),
+            nested.contains(r#"href="/portal/projects/acme/documents/00000000-0000-0000-0000-0000000000aa">complaint.pdf</a>"#),
             "{nested}"
         );
     }

@@ -4,7 +4,11 @@ use anyhow::{ensure, Context, Result};
 use chrono::{DateTime, Utc};
 use model::projects::{ClosureReason, DeadlineClose};
 use serde::{Deserialize, Serialize};
-use std::{path::Path, process::ExitCode};
+use std::{
+    io::{self, BufRead, IsTerminal, Write},
+    path::Path,
+    process::ExitCode,
+};
 
 use super::{
     forge_forgejo::ForgejoForge,
@@ -314,17 +318,36 @@ pub(crate) async fn confirm_close_work(
     code: &str,
     choice: Option<DeadlineClose>,
 ) -> Result<Option<DeadlineClose>> {
-    use std::io::{BufRead, IsTerminal, Write};
-    if choice.is_some() || !std::io::stdin().is_terminal() {
+    confirm_close_work_prompt(
+        host,
+        code,
+        choice,
+        io::stdin().is_terminal(),
+        io::BufReader::new(io::stdin()),
+        io::stderr(),
+    )
+    .await
+}
+
+async fn confirm_close_work_prompt(
+    host: Option<&str>,
+    code: &str,
+    choice: Option<DeadlineClose>,
+    interactive: bool,
+    mut input: impl BufRead,
+    mut output: impl Write,
+) -> Result<Option<DeadlineClose>> {
+    if choice.is_some() || !interactive {
         return Ok(choice);
     }
     preview_close_work(host, code).await?;
-    eprint!(
+    write!(
+        output,
         "Closing {code} marks all open Tasks done. Type 'cancel deadlines' or 'complete deadlines' to confirm: "
-    );
-    std::io::stderr().flush()?;
+    )?;
+    output.flush()?;
     let mut answer = String::new();
-    std::io::stdin().lock().read_line(&mut answer)?;
+    input.read_line(&mut answer)?;
     match answer.trim() {
         "cancel deadlines" => Ok(Some(DeadlineClose::Cancel)),
         "complete deadlines" => Ok(Some(DeadlineClose::Complete)),
@@ -764,7 +787,7 @@ mod tests {
                 .and(path(format!("/app/api/projects/{project}/{resource}")))
                 .and(header("Authorization", "Bearer test-token"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(response))
-                .expect(1)
+                .expect(4)
                 .mount(&site)
                 .await;
         }
@@ -783,6 +806,45 @@ mod tests {
         )
         .await
         .expect("preview existing open work");
+        let mut silent = Vec::new();
+        assert_eq!(
+            confirm_close_work_prompt(
+                Some(&host),
+                "matter",
+                None,
+                false,
+                "".as_bytes(),
+                &mut silent
+            )
+            .await
+            .unwrap(),
+            None
+        );
+        assert!(silent.is_empty());
+        for (answer, expected) in [
+            ("cancel deadlines\n", Some(DeadlineClose::Cancel)),
+            ("complete deadlines\n", Some(DeadlineClose::Complete)),
+            ("\n", None),
+        ] {
+            let mut prompt = Vec::new();
+            let confirmed = confirm_close_work_prompt(
+                Some(&host),
+                "matter",
+                None,
+                true,
+                answer.as_bytes(),
+                &mut prompt,
+            )
+            .await;
+            assert!(String::from_utf8(prompt)
+                .unwrap()
+                .contains("marks all open Tasks done"));
+            if let Some(expected) = expected {
+                assert_eq!(confirmed.unwrap(), Some(expected));
+            } else {
+                assert!(confirmed.unwrap_err().to_string().contains("not confirmed"));
+            }
+        }
         assert!(site
             .received_requests()
             .await

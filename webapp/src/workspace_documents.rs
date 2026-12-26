@@ -1308,6 +1308,7 @@ mod tests {
             store::projects::designate_dri(&db, matter.id, lawyer, store::projects::DriSide::Lawyer)
                 .await
                 .unwrap();
+            store::test_support::seed_signed_onboarding(&db, matter.id, lawyer).await;
             for (name, kind, visibility, published) in [
                 ("order.pdf", "court_order", "client", Some("2026-12-01T10:00:00Z")),
                 ("notes.docx", "memo", "internal", None),
@@ -1365,7 +1366,19 @@ mod tests {
                 assert_eq!(page.filters.view, view);
                 let names: Vec<_> = page.matters.iter().map(|m| m.name.as_str()).collect();
                 assert_eq!(names, ["A first matter", "Documented matter"]);
+                assert_eq!(page.active_matter_codes, [matter.code.clone()]);
             }
+            store::test_support::hide_table(&pg, "onboarding_signature_evidence").await;
+            let unavailable = crate::workspace_agenda::server_harness::serve(
+                crate::people::ViewerRole::Admin,
+                Some(lawyer),
+                "",
+                db,
+                load_documents_page_data(),
+            )
+            .await;
+            assert!(unavailable.is_err());
+            store::test_support::restore_table(&pg, "onboarding_signature_evidence").await;
         })
         .await;
     }

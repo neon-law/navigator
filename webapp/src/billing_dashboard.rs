@@ -855,6 +855,7 @@ mod tests {
             let pg = store::postgres::PostgresDb::application().await.unwrap();
             let (firm, lawyer) = seed_firm_with_new_brand(&db, "billing-dashboard").await;
             let matter = seed_project_on_firm(&db, Some(firm), "Dashboard matter").await;
+            store::test_support::seed_signed_onboarding(&db, matter.id, lawyer).await;
             store::projects::designate_dri(
                 &db,
                 matter.id,
@@ -933,6 +934,7 @@ mod tests {
             // A written-off entry is locked and leaves the unbilled total, and a colleague's time counts for the matter
             // only.
             let second = seed_project_on_firm(&db, Some(firm), "Busier matter").await;
+            store::test_support::seed_signed_onboarding(&db, second.id, lawyer).await;
             store::projects::designate_dri(
                 &db,
                 second.id,

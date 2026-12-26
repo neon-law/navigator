@@ -579,9 +579,10 @@ fn regorus_matches_every_checked_in_policy_decision() {
     // Service-proof draft preparation and approval require a lawyer session outside CI.
     // Drive Export start and read admit Lawyer and deny Client, Clerk, and anonymous callers.
     // Reserving a Deadline work block requires an interactive lawyer-tier session.
+    // Participating lawyers can enter the portal Project Documents routes.
     assert_eq!(
         test_names.len(),
-        786,
+        787,
         "the policy decision inventory changed; review every new or removed rule"
     );
 
