@@ -62,6 +62,9 @@
     min-width: 0;
     overflow-x: auto;
 }
+.assistant-chat__reply a {
+    text-decoration: underline;
+}
 .assistant-chat__tool summary {
     cursor: pointer;
     width: fit-content;
