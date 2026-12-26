@@ -719,9 +719,11 @@ add --number-pending` when the number is missing and supply the date the court s
 retains its filing and remains visible on the timeline. Renumber leaves its filename in place until a known number is
 recorded against the same document.
 
-Docket ingest queues each person on a saved court notice's service list after recording the numbered Docket Entry. A
-retry reuses the entry's contact job. Run `navigator project docket service-list-status` for written, pending, and
-failed counts. The job writes a Person and a Relationship Log observation without granting Project access.
+Docket ingest files the documents and records the numbered Docket Entries before queueing the Service Lists. Each job
+records one Person and all their Relationship Log observations for that entry. Known email aliases share the Person's
+job. A retry reuses the existing work. Review any new observations reported as a conflict with an existing Person job.
+Run `navigator project docket service-list-status` for written, pending, and failed counts. Use `--skip-service-list` on
+an ingest rerun to file documents and record entries without queueing their lists.
 
 `docket renumber` lists each filing made under the older `docket/<case>/di-<n>[-<att>]-<slug>.pdf` name beside its [DKT
 Number](glossary/dkt-number.md) name; ingest still recognises those filings, so nothing is filed twice. Pass `--apply`

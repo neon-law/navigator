@@ -13445,6 +13445,8 @@ pub enum ApiError {
     /// hearing without a date, a date on a filing, or a document that is
     /// not this Project's.
     DocketInvalid(String),
+    /// A Person job for this Docket Entry already owns a different set of observations.
+    DocketServiceListConflict,
     /// A Service write the caller can correct: an unknown method, a
     /// non-date, a blank name, two recipient links, or a document that is
     /// not this Project's.
@@ -14671,6 +14673,10 @@ impl IntoResponse for ApiError {
                 StatusCode::CONFLICT,
                 Json(serde_json::json!({"error":"stale_deadline_disposition","message":"Review the current Deadline and matching Tasks before applying a disposition."})),
             ).into_response(),
+            Self::DocketServiceListConflict => conflict(
+                "service_list_receipt_conflict",
+                "A Person job already exists for this Docket Entry with different service-list observations. Review the additional observations before retrying.",
+            ),
             Self::DeadlineInvalid(message)
             | Self::EfilingInvalid(message)
             | Self::DocketInvalid(message)
