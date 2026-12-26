@@ -223,7 +223,10 @@ pub async fn post_notice(
         }
     }
     let correlation = format!("nightly-project-update-{ran_on}-{project_id}");
-    if open.iter().any(|row| crate::deadline_slack::eligible(row)) {
+    if open
+        .iter()
+        .any(|row| crate::deadline_slack::court_date_review(row))
+    {
         crate::deadline_slack::post_review_notice(
             slack,
             channel_id,

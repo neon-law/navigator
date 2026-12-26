@@ -26,7 +26,7 @@ use crate::nightly_project_update::slack::{matter_link, slack_plain_text};
 use crate::project_slack::LaneError;
 
 #[derive(Debug, thiserror::Error, Serialize, Deserialize)]
-enum ReminderError {
+pub enum ReminderError {
     #[error("Slack Deadline reminder could not be delivered")]
     Delivery,
     #[error("Slack Deadline reminder roster could not be read")]
@@ -206,9 +206,35 @@ async fn candidates(
     Ok(reminders)
 }
 
+/// Deliver every Deadline reminder due at `now` to each Project's private channel.
+///
+/// # Errors
+/// [`ReminderError`] when the roster cannot be read or a Slack post fails.
+pub async fn deliver_due(
+    store: ApplicationStore,
+    bots: Arc<dyn crate::firm_slack::ProjectSlackBots>,
+    portal_origin: Option<String>,
+    now: DateTime<Utc>,
+) -> Result<(), ReminderError> {
+    let delivery = Delivery {
+        store: store.clone(),
+        bots,
+        portal_origin,
+    };
+    for candidate in candidates(&store, now).await? {
+        delivery.send(&candidate).await?;
+    }
+    Ok(())
+}
+
 pub(crate) fn eligible(deadline: &Deadline) -> bool {
-    deadline.status == STATUS_OPEN
-        && !deadline.calendar_review_pending
+    deadline.status == STATUS_OPEN && !deadline.calendar_review_pending
+}
+
+/// Court date review applies to confirmed court filings, hearings, and
+/// uncategorized rows with a hearing role or court authority.
+pub(crate) fn court_date_review(deadline: &Deadline) -> bool {
+    eligible(deadline)
         && match deadline.category.as_deref() {
             Some("court" | "hearing" | "status_conference") => true,
             None => {
@@ -335,12 +361,15 @@ impl Delivery {
             &mentions,
             &link,
         );
+        let review_origin = court_date_review(&deadline)
+            .then_some(self.portal_origin.as_deref())
+            .flatten();
         post_review_notice(
             slack.as_ref(),
             channel,
             &request.key(),
             &post,
-            self.portal_origin.as_deref(),
+            review_origin,
             &project.code,
             Some(&CompleteAction {
                 project_id: project.id,
@@ -619,22 +648,57 @@ mod tests {
     }
 
     #[test]
-    fn deadline_slack_skips_internal_and_discovery_dates_but_keeps_hearings() {
+    fn deadline_slack_reminds_every_open_category() {
         let mut deadline = deadline();
         let now = at("2026-12-07T16:00:00Z");
-        for (category, expected) in [
-            ("internal", None),
-            ("tickler", None),
-            ("discovery", None),
-            ("deposition", None),
-            ("trial_day", None),
-            ("court", Some(Stage::DueToday)),
-            ("hearing", Some(Stage::DueToday)),
-            ("status_conference", Some(Stage::DueToday)),
+        for category in [
+            "internal",
+            "tickler",
+            "discovery",
+            "deposition",
+            "trial_day",
+            "court",
+            "hearing",
+            "status_conference",
+            "consult",
+            "conference",
+            "call",
         ] {
             deadline.category = Some(category.into());
-            assert_eq!(stage(&deadline, now), expected, "{category}");
+            assert_eq!(stage(&deadline, now), Some(Stage::DueToday), "{category}");
         }
+        deadline.category = None;
+        deadline.calendar_role = "firm".into();
+        deadline.authority_kind = "contract".into();
+        assert_eq!(stage(&deadline, now), Some(Stage::DueToday));
+        deadline.calendar_review_pending = true;
+        assert_eq!(stage(&deadline, now), None);
+    }
+
+    #[test]
+    fn court_date_review_stays_on_court_and_hearing_dates() {
+        let mut deadline = deadline();
+        for (category, expected) in [
+            ("internal", false),
+            ("tickler", false),
+            ("discovery", false),
+            ("court", true),
+            ("hearing", true),
+            ("status_conference", true),
+        ] {
+            deadline.category = Some(category.into());
+            assert_eq!(court_date_review(&deadline), expected, "{category}");
+        }
+        deadline.category = None;
+        deadline.calendar_role = "hearing".into();
+        assert!(court_date_review(&deadline));
+        deadline.calendar_role = "firm".into();
+        deadline.authority_kind = "contract".into();
+        assert!(!court_date_review(&deadline));
+        deadline.authority_kind = "statute".into();
+        assert!(court_date_review(&deadline));
+        deadline.status = "complete".into();
+        assert!(!court_date_review(&deadline));
     }
 
     #[test]
@@ -1067,7 +1131,8 @@ mod tests {
             assert!(eligible(&row), "{kind}");
         }
         row.authority_kind = "contract".into();
-        assert!(!eligible(&row));
+        assert!(eligible(&row));
+        assert!(!court_date_review(&row));
 
         row = deadline();
         row.internal_lead_days = None;
@@ -1303,18 +1368,20 @@ mod tests {
             assert!(logs.text().contains("Could not read the Project time zone"));
             zone(None).await.unwrap();
             let selected = candidates(&db, Utc::now()).await.unwrap();
-            assert_eq!(selected.len(), 1);
-            assert_eq!(selected[0].deadline_id, deadline.id);
-            assert_eq!(selected[0].stage, Stage::Overdue);
+            assert_eq!(selected.len(), 2);
+            assert!(selected.iter().any(|row| row.deadline_id == deadline.id));
+            assert!(selected.iter().all(|row| row.stage == Stage::Overdue));
             assert!(selected[0].key().ends_with(":Overdue"));
             sqlx::query(
-                "UPDATE project_deadlines SET category='court', calendar_review_pending=false \
+                "UPDATE project_deadlines SET calendar_review_pending=true \
                  WHERE title='Internal only'",
             )
             .execute(pg.pool())
             .await
             .unwrap();
-            assert_eq!(candidates(&db, Utc::now()).await.unwrap().len(), 2);
+            let selected = candidates(&db, Utc::now()).await.unwrap();
+            assert_eq!(selected.len(), 1);
+            assert_eq!(selected[0].deadline_id, deadline.id);
 
             let request = Reminder {
                 project_id: project.id,
@@ -1458,6 +1525,19 @@ mod tests {
         format!("Etc/GMT{west:+}").parse().unwrap()
     }
 
+    fn internal_due_today(
+        project: Uuid,
+        owner: Uuid,
+        title: &str,
+        category: &str,
+    ) -> project_deadlines::NewDeadline {
+        let mut row = due_today(project, owner, title);
+        row.authority_kind = "internal".into();
+        row.authority = "Lawyer follow-up".into();
+        row.category = Some(category.into());
+        row
+    }
+
     fn due_today(project: Uuid, owner: Uuid, title: &str) -> project_deadlines::NewDeadline {
         let zone = noon_zone(Utc::now());
         let on = project_deadlines::DueOn {
@@ -1522,9 +1602,16 @@ mod tests {
                 bots: Arc::new(crate::firm_slack::SharedSlackBot(slack.clone())),
                 portal_origin: None,
             };
-            delivery.send(&due[0]).await.unwrap();
+            deliver_due(
+                db.clone(),
+                Arc::new(crate::firm_slack::SharedSlackBot(slack.clone())),
+                None,
+                Utc::now(),
+            )
+            .await
+            .unwrap();
             let posted = slack.posted_messages();
-            assert_eq!(posted.len(), 1);
+            assert_eq!(posted.len(), 2);
             assert!(posted[0].1.contains("<@UDUE>"));
 
             // A DRI whose role became Client is no longer named in the channel.
@@ -1541,6 +1628,155 @@ mod tests {
                 delivery.mentions(slack.as_ref(), &deadline).await.unwrap(),
                 ""
             );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_internal_follow_up_is_posted_once_without_court_date_review() {
+        use crate::firm_slack::SharedSlackBot;
+        use store::test_support::{seed_firm_with_new_brand, seed_project_on_firm, with_postgres};
+
+        with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let (firm_id, lawyer_id) = seed_firm_with_new_brand(&db, "neon").await;
+            let project = seed_project_on_firm(&db, Some(firm_id), "Internal follow-up").await;
+            projects::set_internal_slack_channel_id(&db, project.id, "CINTERNAL")
+                .await
+                .unwrap();
+            let deadline = project_deadlines::create(
+                &db,
+                &internal_due_today(project.id, lawyer_id, "Call the clerk", "internal"),
+            )
+            .await
+            .unwrap();
+            assert!(!deadline.calendar_review_pending);
+
+            let logs = crate::test_logs::capture();
+            let selected = candidates(&db, Utc::now()).await.unwrap();
+            assert_eq!(selected.len(), 1);
+            assert_eq!(selected[0].deadline_id, deadline.id);
+            assert_eq!(selected[0].stage, Stage::DueToday);
+            assert!(
+                !logs.text().contains("Call the clerk"),
+                "logs carry Deadline ids, not titles: {}",
+                logs.text()
+            );
+
+            let slack = Arc::new(workflows::CapturingSlackBot::new());
+            let delivery = Delivery {
+                store: db,
+                bots: Arc::new(SharedSlackBot(slack.clone())),
+                portal_origin: Some("https://example.test".into()),
+            };
+            delivery.send(&selected[0]).await.unwrap();
+            delivery.send(&selected[0]).await.unwrap();
+            let posted = slack.posted_messages();
+            assert_eq!(posted.len(), 1);
+            assert_eq!(posted[0].0, "CINTERNAL");
+            assert!(posted[0].1.contains("Call the clerk"));
+            assert!(posted[0].1.contains(&deadline.id.to_string()));
+            assert!(
+                !posted[0].1.contains("review=court-dates"),
+                "internal follow-up does not open Court date review: {}",
+                posted[0].1
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn completing_cancelling_or_moving_an_internal_follow_up_stops_reminders() {
+        use crate::firm_slack::SharedSlackBot;
+        use store::test_support::{seed_firm_with_new_brand, seed_project_on_firm, with_postgres};
+
+        with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let (firm_id, lawyer_id) = seed_firm_with_new_brand(&db, "neon").await;
+            let project =
+                seed_project_on_firm(&db, Some(firm_id), "Internal follow-up close").await;
+            projects::set_internal_slack_channel_id(&db, project.id, "CINTERNAL")
+                .await
+                .unwrap();
+            let deadline = project_deadlines::create(
+                &db,
+                &internal_due_today(project.id, lawyer_id, "Call the clerk", "internal"),
+            )
+            .await
+            .unwrap();
+            let selected = candidates(&db, Utc::now()).await.unwrap();
+            assert_eq!(selected.len(), 1);
+
+            let slack = Arc::new(workflows::CapturingSlackBot::new());
+            let delivery = Delivery {
+                store: db.clone(),
+                bots: Arc::new(SharedSlackBot(slack.clone())),
+                portal_origin: Some("https://example.test".into()),
+            };
+            delivery.send(&selected[0]).await.unwrap();
+
+            let moved_on = project_deadlines::DueOn {
+                date: deadline.due_on.as_ref().unwrap().date + chrono::Days::new(3),
+                timezone: deadline.due_on.as_ref().unwrap().timezone,
+                cutoff: None,
+            };
+            let moved = project_deadlines::update_by_lawyer(
+                &db,
+                project.id,
+                deadline.id,
+                &project_deadlines::DeadlinePatch {
+                    due_at: Some(moved_on.instant().unwrap().to_rfc3339()),
+                    due_on: Some(moved_on),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            assert_ne!(moved.calendar_sequence, deadline.calendar_sequence);
+            delivery.send(&selected[0]).await.unwrap();
+            assert_eq!(slack.posted_messages().len(), 1);
+            let after_move = candidates(&db, Utc::now()).await.unwrap();
+            assert!(
+                after_move.iter().all(|reminder| {
+                    reminder.deadline_id != deadline.id
+                        || reminder.revision == moved.calendar_sequence
+                }),
+                "a moved date reschedules onto the new revision"
+            );
+
+            let completed = project_deadlines::complete(&db, project.id, deadline.id)
+                .await
+                .unwrap();
+            delivery
+                .send(&Reminder {
+                    revision: completed.calendar_sequence,
+                    ..selected[0].clone()
+                })
+                .await
+                .unwrap();
+            assert!(candidates(&db, Utc::now()).await.unwrap().is_empty());
+
+            let cancelled_row = project_deadlines::create(
+                &db,
+                &internal_due_today(project.id, lawyer_id, "Second follow-up", "tickler"),
+            )
+            .await
+            .unwrap();
+            assert_eq!(candidates(&db, Utc::now()).await.unwrap().len(), 1);
+            let cancelled = project_deadlines::cancel(&db, project.id, cancelled_row.id)
+                .await
+                .unwrap();
+            delivery
+                .send(&Reminder {
+                    project_id: project.id,
+                    deadline_id: cancelled_row.id,
+                    revision: cancelled.calendar_sequence,
+                    stage: Stage::DueToday,
+                })
+                .await
+                .unwrap();
+            assert!(candidates(&db, Utc::now()).await.unwrap().is_empty());
+            assert_eq!(slack.posted_messages().len(), 1);
         })
         .await;
     }

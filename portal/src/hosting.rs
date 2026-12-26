@@ -27,6 +27,11 @@ use workflows::Notifier;
 
 use crate::{AppConfig, AppState};
 
+/// Deadline reminder delivery hosted by the DBOS worker.
+pub use workflows_service::deadline_slack;
+/// Firm Slack bots that post Deadline reminders to a Project private channel.
+pub use workflows_service::firm_slack;
+
 /// Re-exported for brand crates: composing a public surface means naming
 /// `Router`, and the thin-crate rule keeps a brand from depending on `axum`
 /// directly. A brand takes it from the application it mounts, like every other
