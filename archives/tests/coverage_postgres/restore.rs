@@ -3,7 +3,7 @@
 use super::*;
 use archives::coverage::{DatabaseManifest, PairedManifest, RelationKind, TableSchema};
 use arrow_array58::{
-    Array, BinaryArray, BooleanArray, Int32Array, Int64Array, RecordBatch, StringArray,
+    Array, BinaryArray, BooleanArray, Int32Array, Int64Array, ListArray, RecordBatch, StringArray,
 };
 use futures::TryStreamExt;
 use sha2::{Digest, Sha256};
@@ -184,8 +184,12 @@ async fn restore_rows(
         let mut query = sqlx::query(sqlx::AssertSqlSafe(statement.as_str()));
         for (index, (_, pg_type)) in &included {
             let column = batch.column(*index);
-            let value = (!column.is_null(row))
-                .then(|| arrow_cast58::display::array_value_to_string(column, row).unwrap());
+            let value = (!column.is_null(row)).then(|| {
+                column.as_any().downcast_ref::<ListArray>().map_or_else(
+                    || arrow_cast58::display::array_value_to_string(column, row).unwrap(),
+                    |list| text_array_literal(list.value(row).as_any().downcast_ref().unwrap()),
+                )
+            });
             let value = if pg_type == "bytea" {
                 value.map(|hex| format!("\\x{hex}"))
             } else {
@@ -195,6 +199,20 @@ async fn restore_rows(
         }
         query.execute(target).await.unwrap();
     }
+}
+
+/// A `text[]` value as the literal PostgreSQL reads back.
+fn text_array_literal(values: &StringArray) -> String {
+    let items: Vec<_> = values
+        .iter()
+        .map(|value| {
+            value.map_or_else(
+                || "NULL".to_string(),
+                |text| format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"")),
+            )
+        })
+        .collect();
+    format!("{{{}}}", items.join(","))
 }
 
 async fn restore_sequence(target: &PgPool, schema: &TableSchema, batches: Vec<RecordBatch>) {

@@ -826,8 +826,8 @@ body.cal-dragging, body.cal-dragging * { cursor: grabbing !important; user-selec
 }
 
 /* The matter's Jurisdiction reads as its name and opens its map. */
-.jurisdiction-open { padding: 0; border: 0; background: none; font: inherit; color: var(--accent-ink); text-align: left; cursor: pointer; }
-.jurisdiction-open:hover { text-decoration: underline; }
+.nav-jurisdiction-open { padding: 0; border: 0; background: none; font: inherit; color: var(--accent-ink); text-align: left; cursor: pointer; }
+.nav-jurisdiction-open:hover { text-decoration: underline; }
 dialog.jurisdiction-pane { width: min(688px, calc(100vw - 32px)); height: fit-content; max-height: calc(100dvh - 48px); }
 .jurisdiction-map { margin: 0; }
 .jurisdiction-map figcaption { margin-top: 4px; font-size: 12px; }

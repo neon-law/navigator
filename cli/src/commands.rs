@@ -10139,6 +10139,8 @@ mod signed_out_dispatch_tests {
                 ],
                 &[&["--transaction", ID, "--confirm"][..], &p].concat(),
             ),
+            with(&["project", "jurisdiction", "list", "--within", "NV"], &h),
+            with(&["project", "jurisdiction", "set", "NV"], &p),
             with(&["project", "reference", "list"], &p),
             with(
                 &["project", "reference", "types", "--jurisdiction", "Nevada"],

@@ -3075,9 +3075,12 @@ async fn seed_jurisdictions(
         }
         let mut input = NewJurisdiction::new(rec.name, rec.code, rec.jurisdiction_type);
         if let Some(code) = &rec.parent {
-            let parent = jurisdictions::find_by_code(application_store, code)
-                .await?
-                .ok_or_else(|| anyhow::anyhow!("Jurisdiction.yaml: no parent `{code}`"))?;
+            // A database whose row for the wider place has no code keeps that row. The places inside it wait for the
+            // code rather than stopping the boot.
+            let Some(parent) = jurisdictions::find_by_code(application_store, code).await? else {
+                tracing::warn!(parent = %code, "jurisdiction seed skipped a place whose parent has no row");
+                continue;
+            };
             input = input.under(parent.id);
         }
         if let Some(point) = rec

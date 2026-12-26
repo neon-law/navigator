@@ -116,7 +116,7 @@ pub fn JurisdictionMap(jurisdiction: JurisdictionView) -> Element {
     };
     rsx! {
         button {
-            class: "jurisdiction-open",
+            class: "nav-jurisdiction-open",
             r#type: "button",
             "command": "show-modal",
             "commandfor": DIALOG_ID,
