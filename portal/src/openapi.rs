@@ -3776,6 +3776,29 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/portal-readiness": {
+          "get": {
+            "summary": "Check client access to the Matter Page",
+            "description": "Reports Brand host, client DRI sign-in address, client page access, visible signed engagement letter, answer count and private Slack channel. Requires lawyer-tier firm-side participation. This check records no visit and sends no notice.",
+            "parameters": [{ "name": "project", "in": "query", "schema": { "type": "string" }, "description": "Project code. Omit to check all accessible Projects." }],
+            "responses": {
+              "200": { "description": "Portal readiness and reasons per Project", "content": { "application/json": {
+                "schema": { "type": "array", "items": { "type": "object", "properties": {
+                  "project_code": { "type": "string" }, "brand": { "type": "string" },
+                  "portal_url": { "type": ["string", "null"], "format": "uri" }, "host_gap": { "type": ["string", "null"] },
+                  "sign_in_email": { "type": ["string", "null"] }, "placeholder_address": { "type": "boolean" },
+                  "client_dri_present": { "type": "boolean" }, "page_renders": { "type": "boolean" },
+                  "signed_engagement_letter_visible": { "type": "boolean" }, "visible_answers": { "type": "integer", "minimum": 0 },
+                  "private_slack_channel_recorded": { "type": "boolean" }, "ready": { "type": "boolean" },
+                  "reasons": { "type": "array", "items": { "type": "string" } }
+                } } }
+              } } },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Lawyer tier required" },
+              "404": { "description": "No Project in firm-side participation scope" }
+            }
+          }
+        },
         "/app/api/projects/{id}/portal-invitation": {
           "get": {
             "summary": "Read invitation details for an accepted Legal Plan Project",

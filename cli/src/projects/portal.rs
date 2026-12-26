@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 
 use anyhow::{ensure, Context, Result};
-use views::project_portal::Link;
+use views::project_portal::{Link, Readiness};
 
 use crate::{commands::HostOpt, remote};
 
@@ -80,6 +80,42 @@ pub async fn links(args: Args) -> ExitCode {
     }
 }
 
+pub async fn check(args: Args) -> ExitCode {
+    let result = async {
+        let rows: Vec<Readiness> = read(&args, "/app/api/projects/portal-readiness").await?;
+        if args.json {
+            println!("{}", serde_json::to_string_pretty(&rows)?);
+        } else {
+            for row in &rows {
+                print_link(&row.link);
+                let status = if row.ready {
+                    "Ready"
+                } else {
+                    "Needs attention"
+                };
+                println!("  {status}. Visible answers: {}.", row.visible_answers);
+                let page = if row.page_renders { "available" } else { "unavailable" };
+                let letter = if row.signed_engagement_letter_visible { "visible" } else { "unavailable" };
+                let channel = if row.private_slack_channel_recorded { "recorded" } else { "missing" };
+                println!("  Client page {page}. Signed engagement letter {letter}. Private Slack channel {channel}.");
+                for reason in &row.reasons {
+                    println!("  {}", reason.description());
+                }
+            }
+        }
+        Ok::<_, anyhow::Error>(rows.iter().all(|row| row.ready))
+    }
+    .await;
+    match result {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("navigator project portal-check: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn print_link(row: &Link) {
     let destination = row.portal_url.as_deref().unwrap_or_else(|| {
         row.host_gap.map_or(
@@ -150,5 +186,63 @@ mod tests {
         assert!(requests
             .iter()
             .any(|request| request.url.path() == endpoint && request.url.query().is_none()));
+    }
+
+    #[tokio::test]
+    async fn a_single_unready_project_fails_the_fleet_check() {
+        let (server, _login) = crate::projects::test_login::site(json!([])).await;
+        let endpoint = "/app/api/projects/portal-readiness";
+        let ready = json!({
+            "project_code": "sample", "brand": views::brand::BrandKey::GuiebShook.as_str(), "portal_url": "https://brand.example.test/portal/projects/sample",
+            "host_gap": null, "sign_in_email": "client@example.test", "placeholder_address": false,
+            "client_dri_present": true, "page_renders": true, "signed_engagement_letter_visible": true,
+            "visible_answers": 0, "private_slack_channel_recorded": true, "ready": true, "reasons": [],
+        });
+        Mock::given(method("GET"))
+            .and(path(endpoint))
+            .and(query_param("project", "sample"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([ready])))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let args = |all: bool| Args {
+            project: (!all).then(|| "sample".to_owned()),
+            all,
+            json: !all,
+            host: HostOpt {
+                host: Some(server.uri()),
+            },
+        };
+        assert_eq!(
+            Box::pin(run_projects(ProjectsCmd::PortalCheck(args(false)))).await,
+            ExitCode::SUCCESS
+        );
+        let mut missing = args(false);
+        missing.project = Some("missing".into());
+        assert_eq!(check(missing).await, ExitCode::FAILURE);
+        let mut rows = vec![ready.clone()];
+        for (index, reason) in [
+            "no_serving_host",
+            "wrong_brand_host",
+            "no_client_dri",
+            "placeholder_address",
+            "client_page_unavailable",
+            "signed_engagement_letter_not_visible",
+            "no_private_slack_channel",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut unready = ready.clone();
+            unready["project_code"] = format!("unready-{index}").into();
+            unready["ready"] = false.into();
+            unready["reasons"] = json!([reason]);
+            if reason == "no_client_dri" {
+                unready["sign_in_email"] = serde_json::Value::Null;
+            }
+            rows.push(unready);
+        }
+        crate::projects::test_login::answer(&server, "GET", endpoint, 200, json!(rows)).await;
+        assert_eq!(check(args(true)).await, ExitCode::FAILURE);
     }
 }

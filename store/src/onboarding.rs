@@ -119,9 +119,7 @@ pub async fn evidence(pg: &PostgresDb, project: Uuid) -> Result<OnboardingEviden
     .await?;
     let signed = rows
         .iter()
-        .find(|(name, _, signing)| {
-            !name.ends_with("_certificate.pdf") && (*signing || name.ends_with("_signed.pdf"))
-        })
+        .find(|(name, _, signing)| names_signed_letter(name, *signing))
         .map(|(name, ..)| name.clone());
     let certificate = rows
         .iter()
@@ -194,6 +192,12 @@ pub async fn evidence(pg: &PostgresDb, project: Uuid) -> Result<OnboardingEviden
         client_signed_on,
         firm_signed_on,
     })
+}
+
+/// Whether a filed onboarding PDF identifies the signed letter.
+#[must_use]
+pub fn names_signed_letter(name: &str, has_signing_method: bool) -> bool {
+    !name.ends_with("_certificate.pdf") && (has_signing_method || name.ends_with("_signed.pdf"))
 }
 
 /// A lawyer's verification of an exported, completed signing request for a

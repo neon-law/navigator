@@ -808,6 +808,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             get(crate::project_portal_api::links),
         ),
         (
+            "GET",
+            "/app/api/projects/portal-readiness",
+            get(crate::project_portal_api::readiness),
+        ),
+        (
             "POST",
             "/app/api/projects/{id}/testimonial",
             post(save_testimonial_door),

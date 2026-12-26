@@ -33,6 +33,62 @@ pub struct Link {
     pub placeholder_address: bool,
 }
 
+/// The conditions that keep the client Matter Page from being ready.
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadinessGap {
+    NoServingHost,
+    WrongBrandHost,
+    NoClientDri,
+    PlaceholderAddress,
+    ClientPageUnavailable,
+    SignedEngagementLetterNotVisible,
+    NoPrivateSlackChannel,
+}
+
+impl ReadinessGap {
+    #[must_use]
+    pub const fn description(&self) -> &'static str {
+        match self {
+            Self::NoServingHost => HostGap::NoServingHost.description(),
+            Self::WrongBrandHost => HostGap::WrongBrandHost.description(),
+            Self::NoClientDri => "No client DRI is designated.",
+            Self::PlaceholderAddress => "The client DRI has a placeholder sign-in address.",
+            Self::ClientPageUnavailable => "The client DRI cannot open the Project as a client.",
+            Self::SignedEngagementLetterNotVisible => {
+                "No signed engagement letter is visible to the client DRI."
+            }
+            Self::NoPrivateSlackChannel => {
+                "No private Slack channel is recorded for the client-open notice."
+            }
+        }
+    }
+}
+
+impl From<HostGap> for ReadinessGap {
+    fn from(gap: HostGap) -> Self {
+        match gap {
+            HostGap::NoServingHost => Self::NoServingHost,
+            HostGap::WrongBrandHost => Self::WrongBrandHost,
+        }
+    }
+}
+
+/// Evidence read through the client DRI's portal lens.
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[allow(clippy::struct_excessive_bools)] // Each flag reports a separate portal check.
+pub struct Readiness {
+    #[serde(flatten)]
+    pub link: Link,
+    pub client_dri_present: bool,
+    pub page_renders: bool,
+    pub signed_engagement_letter_visible: bool,
+    pub visible_answers: usize,
+    pub private_slack_channel_recorded: bool,
+    pub ready: bool,
+    pub reasons: Vec<ReadinessGap>,
+}
+
 impl Link {
     #[must_use]
     pub fn for_project(

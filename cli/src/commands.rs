@@ -2093,6 +2093,8 @@ pub enum ProjectsCmd {
     },
     /// Read the Project’s client Matter Page link and sign-in address.
     PortalLink(projects::portal::Args),
+    /// Check the client DRI's portal access and visible onboarding evidence.
+    PortalCheck(projects::portal::Args),
     /// The Project Skill catalog — jurisdiction/practice-area playbooks
     /// compiled into this binary from `skills/` — and the pins a Project
     /// records against it in its own `navigator.yaml`.
@@ -5617,6 +5619,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             host,
         } => projects::invite::run(host.host.as_deref(), &project_code, draft_id).await,
         ProjectsCmd::PortalLink(args) => projects::portal::links(args).await,
+        ProjectsCmd::PortalCheck(args) => projects::portal::check(args).await,
         ProjectsCmd::Skill { action } => run_project_skill(action).await,
         ProjectsCmd::Trademark { action } => projects::trademark::run(action).await,
         ProjectsCmd::Jj { action } => projects::jj_commands::run(action).await,

@@ -279,3 +279,242 @@ async fn the_cli_door_and_mcp_agree_on_brand_links_and_the_invitation_uses_the_s
     })
     .await;
 }
+
+async fn file_engagement(state: &api::ApiState, project: &Project, visibility: &str) {
+    let args = store::documents::IngestArgs {
+        project_id: project.id,
+        source: "upload",
+        filename: "2026.12.01_engagement-letter_signed.pdf",
+        kind: "onboarding",
+        content_type: "application/pdf",
+        description: None,
+        visibility,
+        secondary_storage_key: None,
+    };
+    let bytes = format!("%PDF-1.4\n% Synthetic {}\n%%EOF", project.code);
+    let identity = store::documents::DocumentIdentity {
+        slug: (visibility == "client").then_some(args.filename),
+        ..Default::default()
+    };
+    store::documents::ingest_bytes_as(
+        &state.application_store,
+        &state.storage,
+        &args,
+        &identity,
+        bytes.as_bytes(),
+    )
+    .await
+    .unwrap();
+}
+
+async fn record_visible_and_hidden_answers(
+    db: &ApplicationStore,
+    project: Uuid,
+    client: Uuid,
+    outsider: Uuid,
+) {
+    for (person, step, source) in [
+        (client, "visible_answer", store::answers::SOURCE_LAWYER),
+        (client, "hidden_answer", store::answers::SOURCE_EXTRACTED),
+        (outsider, "other_answer", store::answers::SOURCE_LAWYER),
+    ] {
+        let notation = test_support::seed_project_notation(db, project, person, None).await;
+        let question = store::questions::find_or_create(
+            db,
+            &store::questions::NewQuestion::new(step, "Synthetic question", "text"),
+        )
+        .await
+        .unwrap();
+        let answer = store::answers::NewAnswer::new(
+            question.id,
+            person,
+            store::answers::primitive("Synthetic answer"),
+        )
+        .in_notation(notation, step)
+        .authored_by(source, None);
+        store::answers::record(db, &answer).await.unwrap();
+    }
+    assert_eq!(
+        store::answers::current_for_respondent(db, project, client)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+fn assert_readiness_rows(result: &Value, scenarios: &[(&str, Option<&str>)]) {
+    let rows = result.as_array().unwrap();
+    assert_eq!(rows.len(), scenarios.len());
+    for (code, gap) in scenarios.iter().copied() {
+        let row = rows.iter().find(|row| row["project_code"] == code).unwrap();
+        assert_eq!(row["ready"], gap.is_none(), "{row:#}");
+        assert_eq!(
+            row["reasons"],
+            json!(gap.into_iter().collect::<Vec<_>>()),
+            "{row:#}"
+        );
+        assert_eq!(
+            row["page_renders"],
+            !matches!(code, "no-client" | "wrong-brand" | "barred-client")
+        );
+        assert_eq!(row["visible_answers"], usize::from(code == "ready"));
+    }
+}
+
+#[tokio::test]
+async fn portal_readiness_reports_each_gap_and_leaves_client_activity_empty() {
+    test_support::with_required_postgres(async {
+        let db = ApplicationStore::uninitialized();
+        test_support::seed_compiled_brands_postgres(&db).await;
+        let firm = store::firms::firm_id_for_brand_key(&db, BrandKey::GuiebShook.as_str())
+            .await
+            .unwrap()
+            .unwrap();
+        let lawyer = person(&db, "lawyer@example.test", Role::Lawyer).await;
+        let client = person(&db, "client@example.test", Role::Client).await;
+        let placeholder = person(&db, "client@placeholder.invalid", Role::Client).await;
+        let outsider = person(&db, "other@example.test", Role::Client).await;
+        let barred = person(&db, "barred@example.test", Role::Client).await;
+        let state = crate::expense_forms::tests::api_state(db.clone()).await;
+        let scenarios = [
+            ("ready", None),
+            ("placeholder", Some("placeholder_address")),
+            ("no-client", Some("no_client_dri")),
+            ("wrong-brand", Some("wrong_brand_host")),
+            (
+                "internal-letter",
+                Some("signed_engagement_letter_not_visible"),
+            ),
+            ("no-channel", Some("no_private_slack_channel")),
+            ("barred-client", Some("client_page_unavailable")),
+        ];
+        let started = chrono::Utc::now();
+        for (code, _) in scenarios {
+            let brand = if code == "wrong-brand" {
+                BrandKey::Neon
+            } else {
+                BrandKey::GuiebShook
+            };
+            let matter = project(&db, firm, brand, code, "open").await;
+            designate(&db, matter.id, lawyer.id, DriSide::Lawyer).await;
+            if code != "no-client" {
+                let id = match code {
+                    "placeholder" => placeholder.id,
+                    "barred-client" => barred.id,
+                    _ => client.id,
+                };
+                designate(&db, matter.id, id, DriSide::Client).await;
+            }
+            if code != "no-channel" {
+                projects::set_internal_slack_channel_id(&db, matter.id, "CSYNTHETIC")
+                    .await
+                    .unwrap();
+            }
+            let visibility = if code == "internal-letter" {
+                "internal"
+            } else {
+                "client"
+            };
+            file_engagement(&state, &matter, visibility).await;
+            if code == "ready" {
+                record_visible_and_hidden_answers(&db, matter.id, client.id, outsider.id).await;
+            }
+        }
+        store::persons::set_admitted(&db, barred.id, false)
+            .await
+            .unwrap();
+
+        let app = api::routes().with_state(state);
+        let path = "/app/api/projects/portal-readiness";
+        let (status, result) = portal_request(&app, path, &lawyer).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_readiness_rows(&result, &scenarios);
+        let single = format!("{path}?project=ready");
+        let (status, ready) = portal_request(&app, &single, &lawyer).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(ready.as_array().unwrap().len(), 1);
+        assert_eq!(ready[0]["signed_engagement_letter_visible"], true);
+        assert_eq!(ready[0]["private_slack_channel_recorded"], true);
+        assert_eq!(
+            portal_request(&app, &single, &client).await.0,
+            StatusCode::FORBIDDEN
+        );
+        let no_host = Request::get(single.as_str())
+            .extension(session(&lawyer))
+            .body(Body::empty())
+            .unwrap();
+        let (status, without_host) = request(&app, no_host).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(without_host[0]["reasons"], json!(["no_serving_host"]));
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+        assert!(store::client_project_opens::since(&pg, started)
+            .await
+            .unwrap()
+            .is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn unavailable_client_records_do_not_produce_a_readiness_report() {
+    test_support::with_required_postgres(async {
+        let db = ApplicationStore::uninitialized();
+        test_support::seed_compiled_brands_postgres(&db).await;
+        let firm = store::firms::firm_id_for_brand_key(&db, BrandKey::GuiebShook.as_str())
+            .await
+            .unwrap()
+            .unwrap();
+        let lawyer = person(&db, "lawyer@example.test", Role::Lawyer).await;
+        let client = person(&db, "client@example.test", Role::Client).await;
+        let project = project(
+            &db,
+            firm,
+            BrandKey::GuiebShook,
+            "sample-read-failure",
+            "open",
+        )
+        .await;
+        designate(&db, project.id, lawyer.id, DriSide::Lawyer).await;
+        designate(&db, project.id, client.id, DriSide::Client).await;
+        let contact = store::client_portal_read::client_contact(&db, &project)
+            .await
+            .unwrap()
+            .unwrap();
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+
+        test_support::hide_table(&pg, "person_project_role").await;
+        assert!(store::client_portal_read::client_contact(&db, &project)
+            .await
+            .is_err());
+        assert!(matches!(
+            super::client_can_open(&db, &contact, &project).await,
+            Err(api::ApiError::Db(_))
+        ));
+        test_support::restore_table(&pg, "person_project_role").await;
+
+        test_support::hide_table(&pg, "person").await;
+        assert!(store::client_portal_read::client_contact(&db, &project)
+            .await
+            .is_err());
+        test_support::restore_table(&pg, "person").await;
+
+        let state = crate::expense_forms::tests::api_state(db).await;
+        let app = api::routes().with_state(state);
+        let readiness = format!(
+            "/app/api/projects/portal-readiness?project={}",
+            project.code
+        );
+        assert_eq!(
+            portal_request(&app, &readiness, &lawyer).await.0,
+            StatusCode::OK
+        );
+        test_support::hide_table(&pg, "answer").await;
+        assert_eq!(
+            portal_request(&app, &readiness, &lawyer).await.0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        test_support::restore_table(&pg, "answer").await;
+    })
+    .await;
+}

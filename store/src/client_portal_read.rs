@@ -73,3 +73,26 @@ pub async fn client_contact(
             role: person.role,
         }))
 }
+
+/// The newest revision of each document visible on the client Project page.
+///
+/// # Errors
+/// Returns an error if the document inventory cannot be read.
+pub async fn visible_documents(
+    db: &ApplicationStore,
+    project: Uuid,
+) -> Result<Vec<crate::assets::Asset>, crate::assets::AssetError> {
+    let groups = crate::assets::grouped_for_project(db, project).await?;
+    Ok(groups
+        .into_iter()
+        .filter_map(|group| {
+            let visible =
+                |row: &crate::assets::Asset| row.visibility == crate::documents::visibility::CLIENT;
+            if group.revisions.is_empty() {
+                Some(group.current).filter(visible)
+            } else {
+                group.revisions.into_iter().find(visible)
+            }
+        })
+        .collect())
+}
