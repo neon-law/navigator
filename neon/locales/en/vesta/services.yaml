@@ -14,8 +14,8 @@ bands:
     overline: 2027 prices
     heading: Your plan today, and support over time
     description: >-
-      Put your trust and estate documents in place for one flat fee. Signals.law
-      is being built to stay with your plan for the long term.
+      Put your trust and estate documents in place for one flat fee. Signals.law,
+      now in beta, is meant to stay with your plan for the long term.
       These are our 2027 prices. We publish each year's prices by September 30 of the year
       before. We confirm the services and fee in writing before you engage us.
       If your income qualifies, purchasing power parity (PPP) lowers the estate plan fee by 50%, 90%, or 100%.
@@ -37,13 +37,13 @@ bands:
       - title: Signals.law subscription
         id: signals
         price: "$50"
-        cadence: per month, coming soon
+        cadence: per month, in beta
         body:
           - - text: >-
-                Your documents are signed once. Life keeps moving. Signals.law is planned as the
-                long-term companion to your estate plan, with credit and privacy alerts, plain explanations,
+                Your documents are signed once. Life keeps moving. Signals.law is in beta as a
+                long-term companion to your estate plan, for credit and privacy alerts, plain explanations,
                 and trusted contacts you choose.
-          - - text: "Enrollment is not open yet, and there is nothing to pay today. "
+          - - text: "Enrollment is not open yet, monitoring has not started, and there is nothing to pay today. "
             - text: Ask us to tell you when it opens
               href: /contact
             - text: .

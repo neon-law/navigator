@@ -382,8 +382,8 @@ fn indexed_pages(mark: &str) -> Vec<portal::LlmsTxtLink> {
             "Credit and privacy monitoring",
             "/delete-your-data",
             "Neon's gateway page naming Signals.law as the destination for credit and privacy \
-             monitoring: alerts, plain explanations, and trusted contacts, planned for $50 a \
-             month. Signals is in beta and enrollment is not open yet.",
+             monitoring: alerts, plain explanations, and trusted contacts, at $50 a month once \
+             enrollment opens. Signals is in beta and monitoring has not started.",
         ),
     ];
     pages.extend([

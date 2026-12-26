@@ -1,16 +1,16 @@
 head_title: "{site_name} | Credit and privacy"
-meta_description: Join the Signals beta for credit and privacy alerts, plain explanations, and trusted contacts.
+meta_description: Signals is in beta. Join the list for updates on credit, privacy, and death monitoring.
 heading: A calm watch over your credit and privacy
 tagline: by Guieb & Shook P.C.
-lead: Signals is in beta. Join the list and we’ll write when you can enroll.
-plan_heading: What’s included
+lead: Signals is in beta, and monitoring has not started. Join the list and we’ll write when you can enroll.
+plan_heading: What the beta is for
 plan:
-  - [Credit monitoring, "We watch your credit file and notify you when something on it changes."]
-  - [Privacy monitoring, "We notify you when your personal information appears in a known data breach."]
-  - [Death monitoring, "We watch for reports of a death and notify you when we find one."]
-  - [Plain explanations, "Each alert says what changed, what it may mean, and where to find official information."]
-  - [Trusted contacts, "Name someone you trust to be notified too. You decide what they see, and you can remove them at any time."]
-price: "$50 a month. Joining the beta list takes no payment and does not start monitoring."
+  - [Credit monitoring, "An alert when something on your credit file changes."]
+  - [Privacy monitoring, "An alert when your personal information appears in a known data breach."]
+  - [Death monitoring, "An alert when a death is reported."]
+  - [Plain explanations, "What changed, what it may mean, and where to find official information."]
+  - [Trusted contacts, "Someone you trust, notified too. You decide what they see, and you can remove them at any time."]
+price: "$50 a month once enrollment opens. Joining the beta list takes no payment and does not start monitoring."
 help_heading: Legal help
 help:
   - [Misdemeanor and infraction defense, "Charged with a misdemeanor or cited for an infraction? A lawyer can defend you."]
