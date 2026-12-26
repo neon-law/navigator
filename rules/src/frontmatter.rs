@@ -41,22 +41,38 @@ pub use forms::notation::split_frontmatter as split;
 #[must_use]
 pub fn body_lines(contents: &str) -> Vec<(usize, &str)> {
     let fm = line_range(contents);
+    unfenced_lines(
+        contents
+            .lines()
+            .enumerate()
+            .map(|(idx, line)| (idx + 1, line))
+            .filter(|(line_no, _)| !fm.as_ref().is_some_and(|range| range.contains(line_no))),
+    )
+}
+
+pub(crate) fn unfenced_lines<'a>(
+    lines: impl Iterator<Item = (usize, &'a str)>,
+) -> Vec<(usize, &'a str)> {
     let mut out = Vec::new();
-    let mut in_fence = false;
-    for (idx, line) in contents.lines().enumerate() {
-        let line_no = idx + 1;
-        if fm.as_ref().is_some_and(|r| r.contains(&line_no)) {
-            continue;
-        }
+    let mut fence = None;
+    for (line_no, line) in lines {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-            continue;
+        let marker = trimmed.as_bytes().first().copied();
+        let run = trimmed
+            .bytes()
+            .take_while(|byte| Some(*byte) == marker)
+            .count();
+        match fence {
+            Some((opener, width)) => {
+                if marker == opener && run >= width && trimmed[run..].trim().is_empty() {
+                    fence = None;
+                }
+            }
+            None if matches!(marker, Some(b'`' | b'~')) && run >= 3 => {
+                fence = Some((marker, run));
+            }
+            None => out.push((line_no, line)),
         }
-        if in_fence {
-            continue;
-        }
-        out.push((line_no, line));
     }
     out
 }

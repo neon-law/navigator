@@ -12,9 +12,13 @@ path = "src/main.rs"
 
 [dependencies]
 chrono.workspace = true
+lsp = { path = "../lsp" }
+lsp-types.workspace = true
+rules.workspace = true
 rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_yaml.workspace = true
 
 # Only macOS builds the window, so Linux never links a system web view.
 [target.'cfg(target_os = "macos")'.dependencies]

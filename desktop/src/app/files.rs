@@ -4,7 +4,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use desktop::files::{home_label, Entry, MediaKind, Preview as Contents, Workspace};
+use desktop::markdown::Markdown;
 use dioxus::prelude::*;
+use lsp_types::{DiagnosticSeverity, NumberOrString};
 
 use super::media::MediaSource;
 
@@ -167,6 +169,9 @@ fn Preview(path: PathBuf) -> Element {
             Some(Ok(Contents::Media(kind))) => rsx! {
                 MediaPreview { path: path.clone(), kind: *kind, filename: filename.to_string() }
             },
+            Some(Ok(Contents::Markdown(markdown))) => rsx! {
+                MarkdownPreview { markdown: markdown.clone() }
+            },
             Some(Ok(Contents::Text(source))) => {
                 let numbers = (1..=source.split('\n').count()).map(|line| line.to_string()).collect::<Vec<_>>().join("\n");
                 rsx! {
@@ -178,6 +183,65 @@ fn Preview(path: PathBuf) -> Element {
             },
             Some(Err(error)) => rsx! { p { class: "panel-message", role: "status", "{error}" } },
             None => rsx! { p { class: "panel-message", role: "status", "Reading file…" } },
+        }
+    }
+}
+
+#[component]
+fn MarkdownPreview(markdown: Markdown) -> Element {
+    let mut expanded = use_signal(|| None::<usize>);
+    let open = expanded();
+    let field = open.and_then(|index| markdown.frontmatter.get(index));
+    let count = markdown.diagnostics.len();
+    rsx! {
+        if !markdown.frontmatter.is_empty() {
+            div { class: "frontmatter-strip", role: "group", aria_label: "YAML frontmatter",
+                for (index, field) in markdown.frontmatter.iter().enumerate() {
+                    button {
+                        key: "{index}",
+                        aria_expanded: open == Some(index),
+                        aria_controls: "frontmatter-value",
+                        title: "{field.name}",
+                        onclick: move |_| expanded.set((expanded() != Some(index)).then_some(index)),
+                        "{field.name}"
+                    }
+                }
+            }
+            pre {
+                id: "frontmatter-value",
+                hidden: field.is_none(),
+                tabindex: "0",
+                aria_label: field.map(|field| field.name.as_str()),
+                if let Some(field) = field {
+                    code { "{field.value}" }
+                }
+            }
+        }
+        if count > 0 {
+            details { class: "markdown-diagnostics",
+                summary { "Markdown diagnostics ({count})" }
+                ul { aria_label: "Diagnostics by original file line", tabindex: "0",
+                    for diagnostic in &markdown.diagnostics {
+                        {
+                            let line = diagnostic.range.start.line + 1;
+                            let level = if diagnostic.severity == Some(DiagnosticSeverity::ERROR) { "Error" } else { "Warning" };
+                            let code = match &diagnostic.code {
+                                Some(NumberOrString::String(code)) => code.as_str(),
+                                _ => "",
+                            };
+                            rsx! {
+                                li {
+                                    strong { "File line {line} · {level} {code}" }
+                                    span { "{diagnostic.message}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        div { class: "source markdown-source", tabindex: "0", aria_label: "Read-only Markdown contents",
+            pre { code { "{markdown.body}" } }
         }
     }
 }
@@ -212,4 +276,69 @@ async fn read_disk<T: Send + 'static>(
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dioxus::dioxus_core::Mutation;
+    use dioxus::html::{PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData};
+    use std::rc::Rc;
+
+    #[test]
+    fn a_frontmatter_field_expands_and_collapses_above_the_markdown() {
+        let mut dom = VirtualDom::new_with_props(
+            MarkdownPreview,
+            MarkdownPreviewProps {
+                markdown: Markdown {
+                    body: "# Preview".into(),
+                    frontmatter: vec![desktop::markdown::FrontmatterField {
+                        name: "title".into(),
+                        value: "An example title".into(),
+                    }],
+                    diagnostics: vec![lsp_types::Diagnostic {
+                        range: lsp_types::Range {
+                            start: lsp_types::Position::new(5, 0),
+                            end: lsp_types::Position::new(5, 121),
+                        },
+                        severity: Some(DiagnosticSeverity::ERROR),
+                        code: Some(NumberOrString::String("S101".into())),
+                        message: "Line exceeds the 120-character limit".into(),
+                        ..Default::default()
+                    }],
+                },
+            },
+        );
+        dioxus::html::set_event_converter(Box::new(SerializedHtmlEventConverter));
+        let button = dom
+            .rebuild_to_vec()
+            .edits
+            .into_iter()
+            .find_map(|edit| match edit {
+                Mutation::NewEventListener { name, id } if name == "click" => Some(id),
+                _ => None,
+            })
+            .expect("the field toggle should receive clicks");
+        let collapsed = dioxus_ssr::render(&dom);
+        assert!(collapsed.contains("YAML frontmatter"));
+        assert!(collapsed.contains("# Preview"));
+        assert!(collapsed.contains("File line 6 · Error S101"));
+        assert!(!collapsed.contains("An example title"));
+
+        let click = |dom: &mut VirtualDom| {
+            let event = Rc::new(PlatformEventData::new(Box::new(
+                SerializedMouseData::default(),
+            )));
+            dom.runtime()
+                .handle_event("click", Event::new(event, true), button);
+            dom.render_immediate_to_vec();
+        };
+        click(&mut dom);
+        let opened = dioxus_ssr::render(&dom);
+        assert!(opened.contains("aria-expanded=true"), "{opened}");
+        assert!(opened.find("An example title").unwrap() < opened.find("# Preview").unwrap());
+
+        click(&mut dom);
+        assert!(!dioxus_ssr::render(&dom).contains("An example title"));
+    }
 }

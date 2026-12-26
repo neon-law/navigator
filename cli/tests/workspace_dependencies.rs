@@ -88,6 +88,7 @@ const WORKSPACE_DEPENDENCIES: &[&str] = &[
     "k8s-openapi",
     "live-inquiry",
     "lopdf",
+    "lsp-types",
     "mail-parser",
     "mcp",
     "md-5",
@@ -183,8 +184,6 @@ const MEMBER_LOCAL_DEPENDENCIES: &[(&str, &str)] = &[
     ("store", "rustls"),
     // Assertions over rendered markup in the `views` test suite.
     ("views", "regex"),
-    // The Language Server Protocol wire types.
-    ("lsp", "lsp-types"),
     // Typst compiles the generated PDFs, and `pdf` is the crate that runs it.
     ("pdf", "typst-as-lib"),
     ("pdf", "typst-layout"),
