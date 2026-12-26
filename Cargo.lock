@@ -3203,6 +3203,7 @@ dependencies = [
  "chrono",
  "dioxus",
  "dioxus-ssr",
+ "percent-encoding",
  "rustix",
  "serde",
  "serde_json",

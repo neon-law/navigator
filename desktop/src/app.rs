@@ -32,6 +32,9 @@ pub fn launch() {
     let config = Config::new()
         .with_window(window)
         .with_menu(None)
+        .with_asynchronous_custom_protocol(files::PDF_SCHEME, |_, request, responder| {
+            files::serve_pdf(&request, responder);
+        })
         .with_custom_event_handler(|event, _| {
             if matches!(event, Event::LoopDestroyed) {
                 stop_watch();
