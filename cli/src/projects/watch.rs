@@ -2930,13 +2930,17 @@ exec '{}' "$@"
 
         // The watch starts without a host and refreshes the workspace's skills.
         let written = root.path().join("AGENTS.md");
+        let (send, requests) = mpsc::channel(1);
         let interrupt = Box::pin(async move {
             while !written.is_file() {
                 tokio::task::yield_now().await;
             }
+            // The third request is only accepted once a second pass has ended.
+            for _ in 0..3 {
+                send.send(()).await.unwrap();
+            }
             Ok(())
         });
-        let requests = mpsc::channel(1).1;
         let watching = watch(root.path(), None, true, true, interrupt, requests);
         tokio::time::timeout(Duration::from_secs(20), watching).await??;
         assert!(root.path().join(".agents/skills").is_dir());
@@ -2966,6 +2970,22 @@ exec '{}' "$@"
         }
         assert!(reads(&first, &door).await > before);
         poll(root.path(), None, &mut HashMap::new(), true, true).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_preview_lists_checkouts_by_code() -> Result<()> {
+        let inventory = json!([
+            {"id": Uuid::new_v4(), "code": "second-matter", "status": "open"},
+            {"id": Uuid::new_v4(), "code": "first-matter", "status": "open"},
+        ]);
+        let (server, _login) = site(inventory).await;
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("absent");
+        let sites = Sites::read(&dir, Some(&server.uri()));
+        let (report, unread) = preview(&sites, &dir, false).await?;
+        assert!(!unread);
+        assert!(report.find("first-matter").unwrap() < report.find("second-matter").unwrap());
         Ok(())
     }
 
