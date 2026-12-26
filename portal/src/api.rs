@@ -21,6 +21,8 @@ mod firm_journal_api;
 mod legal_plan_claim_forms_api;
 #[path = "legal_plans_api.rs"]
 mod legal_plans_api;
+#[path = "mail_plan_api.rs"]
+mod mail_plan_api;
 #[path = "notation_answers_api.rs"]
 mod notation_answers_api;
 #[path = "plan_claims_api.rs"]
@@ -58,7 +60,7 @@ use crate::session::SessionScope;
 use crate::SessionData;
 use relationship_log_api::{
     graph_with_observations, has_relationship_log_membership, may_view_firm_graph,
-    record_relationship_observation,
+    record_relationship_edge, record_relationship_observation,
 };
 
 /// Client-safe Project payload. Firm-private integration coordinates never
@@ -219,6 +221,7 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
                 .layer(DefaultBodyLimit::max(crate::private_chart::MAX_BODY_BYTES)),
         ),
         ("POST", "/app/api/people", post(create_person)),
+        ("POST", "/app/api/mail/plan", post(mail_plan_api::plan)),
         ("GET", "/app/api/mail-signature", get(mail_signature)),
         ("GET", "/app/api/mail-provider", get(crate::firm_admin_api::mail_provider)),
         ("PUT", "/app/api/firms/{id}/mail-provider", put(crate::firm_admin_api::set_mail_provider)),
@@ -1425,6 +1428,16 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "GET",
+            "/app/api/projects/{id}/working-log",
+            get(crate::working_log_api::list_working_log),
+        ),
+        (
+            "POST",
+            "/app/api/projects/{id}/working-log",
+            post(crate::working_log_api::append_working_log),
+        ),
+        (
+            "GET",
             "/app/api/projects/{id}/efilings",
             get(crate::efilings_api::list_efilings),
         ),
@@ -1573,6 +1586,7 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ("GET", "/app/api/projects/{id}/references", get(project_reference_api::list)),
         ("PATCH", "/app/api/projects/{id}/references", patch(project_reference_api::change)),
         ("POST", "/app/api/graph/relationship-log", post(record_relationship_observation)),
+        ("POST", "/app/api/graph/relationships", post(record_relationship_edge)),
         ("GET", "/app/api/graph/project/{id}", get(project_graph)),
         ("GET", "/app/api/graph/lawyer/{id}", get(lawyer_graph)),
         ("GET", "/app/api/graph/firm/{id}", get(firm_graph)),
@@ -1640,6 +1654,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             "POST",
             "/app/api/firms/{id}/docusign/reconcile",
             post(firm_envelope_api::reconcile_completions),
+        ),
+        (
+            "POST",
+            "/app/api/firms/{id}/docusign/contacts",
+            post(firm_envelope_api::sync_contacts),
         ),
         (
             "POST",
@@ -13484,6 +13503,8 @@ pub enum ApiError {
     /// direction, role, or consent value, a non-RFC 3339 time, or an empty
     /// body.
     CommunicationInvalid(String),
+    /// A Working Log write or query the caller can correct: an empty body or a non-positive limit.
+    WorkingLogInvalid(String),
     /// A `pages:` set the gate refuses: a `Y021` shape problem or a D-family
     /// composition finding, one per `;`.
     PagesInvalid(String),
@@ -14711,6 +14732,7 @@ impl IntoResponse for ApiError {
             | Self::DocketInvalid(message)
             | Self::ServiceInvalid(message)
             | Self::CommunicationInvalid(message)
+            | Self::WorkingLogInvalid(message)
             | Self::PagesInvalid(message)
             | Self::MalformedBody(message) => (
                 StatusCode::BAD_REQUEST,

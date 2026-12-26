@@ -571,6 +571,35 @@ fn add_relationship_log_operation(document: &mut Value) {
             "503":{"description":"The PostgreSQL graph store is not configured"}
         }
     });
+    document["paths"]["/app/api/graph/relationships"]["post"] = json!({
+        "operationId":"recordRelationshipEdge","tags":["Graph"],
+        "summary":"Record an explicit Relationship Edge between existing records",
+        "description":"Writes a directed Relationship Edge in PostgreSQL and Apache AGE between an existing Person or Entity on each end. Retrying with the same request_id and payload is idempotent. The session supplies the author.",
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{
+            "type":"object","additionalProperties":false,
+            "required":["request_id","from","from_id","to","to_id","kind"],
+            "properties":{
+                "request_id":{"type":"string","format":"uuid"},
+                "from":{"type":"string","enum":["person","entity"]},
+                "from_id":{"type":"string","format":"uuid"},
+                "to":{"type":"string","enum":["person","entity"]},
+                "to_id":{"type":"string","format":"uuid"},
+                "kind":{"type":"string","enum":model::relationship_kinds::RelationshipKind::ALL},
+                "project_id":{"type":"string","format":"uuid"},
+                "firm_id":{"type":"string","format":"uuid"},
+                "detail":{"type":"string","maxLength":8192}
+            }
+        }}}},
+        "responses":{
+            "201":{"description":"The recorded Relationship Edge"},
+            "400":{"description":"Invalid kind, endpoint types, scope, or detail"},
+            "401":{"description":"Unauthenticated"},
+            "403":{"description":"No interactive lawyer session"},
+            "404":{"description":"The scope or an endpoint record is unavailable"},
+            "409":{"description":"The request_id already identifies a different Relationship Edge"},
+            "503":{"description":"The PostgreSQL graph store is not configured"}
+        }
+    });
 }
 
 fn record_post_schema() -> Value {
@@ -989,6 +1018,45 @@ fn add_inbox_import_operation(document: &mut Value) {
 }
 
 fn add_cli_operations(document: &mut Value) {
+    document["paths"]["/app/api/mail/plan"] = json!({
+        "post": {
+            "summary": "Build a read-only per-Project client email readiness plan for a template",
+            "description": "List existing unsent drafts in the lawyer's mailbox first, pass any matching Project codes or recipient addresses, then set drafts_checked to true. While drafts_checked is false, any otherwise-ready Project is held with drafts_not_checked.",
+            "requestBody": {
+                "required": true,
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "type": "object",
+                            "required": ["template"],
+                            "properties": {
+                                "template": { "type": "string" },
+                                "drafts_checked": {
+                                    "type": "boolean",
+                                    "default": false,
+                                    "description": "Set to true after listing existing unsent drafts in the mailbox and supplying any matches."
+                                },
+                                "existing_draft_projects": {
+                                    "type": "array",
+                                    "items": { "type": "string" }
+                                },
+                                "existing_draft_recipients": {
+                                    "type": "array",
+                                    "items": { "type": "string", "format": "email" }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "responses": {
+                "200": { "description": "One readiness row per readable Project without creating, changing, or sending mail" },
+                "400": { "description": "Missing template name" },
+                "401": { "description": "Sign in required" },
+                "403": { "description": "Lawyer role required" }
+            }
+        }
+    });
     document["paths"]["/app/api/mail-signature"] = json!({
         "get": {
             "summary": "Read the signed-in lawyer's mail signature",
@@ -5542,6 +5610,51 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/{id}/working-log": {
+          "get": {
+            "summary": "Read a Project's Working Log",
+            "description": "Read the append-only, privileged, firm-internal Working Log for a Project, newest entry first. Pass ?last=N to return only the newest N entries. Authorization: lawyer tier and firm-side Project participation; clients are forbidden (403) and non-participants receive 404.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+              { "name": "last", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 1 } }
+            ],
+            "responses": {
+              "200": { "description": "Working Log entries, newest first", "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object" } } } } },
+              "400": { "description": "Invalid limit parameter", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "401": { "description": "No authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "403": { "description": "Lawyer session required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "404": { "description": "No such Project, or the caller does not participate firm-side", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+            }
+          },
+          "post": {
+            "summary": "Prepend a Working Log entry",
+            "description": "Append an immutable, privileged, firm-internal entry to a Project's Working Log. There is no edit or delete path; corrections are recorded as new entries.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "requestBody": {
+              "required": true,
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "required": ["body"],
+                    "properties": {
+                      "body": { "type": "string" }
+                    }
+                  }
+                }
+              }
+            },
+            "responses": {
+              "201": { "description": "The stored Working Log entry", "content": { "application/json": { "schema": { "type": "object" } } } },
+              "400": { "description": "The entry body is empty", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "401": { "description": "No authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "403": { "description": "Lawyer session required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "404": { "description": "No such Project, or the caller does not participate firm-side", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+            }
+          }
+        },
         "/app/api/projects/{id}/communications": {
           "get": {
             "summary": "List a Project's communications",
@@ -6172,6 +6285,29 @@ fn canonical_document(base: &str) -> Value {
               "409": { "description": "The DocuSign account is shared by multiple Firms" },
               "422": { "description": "Invalid date window" },
               "503": { "description": "DocuSign connection or completion list unavailable" }
+            }
+          }
+        },
+        "/app/api/firms/{id}/docusign/contacts": {
+          "post": {
+            "operationId": "syncFirmDocuSignContacts",
+            "summary": "Sync a Firm's open-Project Persons into its DocuSign address book",
+            "description": "One-way reconciliation from Navigator to the Firm's DocuSign Contacts API. Sets the Person's primary email first as preferred and appends person_mailbox aliases. When dry_run is true, returns the planned changes without writing.",
+            "tags": ["Firms"],
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": {
+              "type": "object",
+              "properties": {
+                "dry_run": { "type": "boolean", "default": false }
+              }
+            } } } },
+            "responses": {
+              "200": { "description": "Sync report with counts and per-Person changes" },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Interactive administrator session required" },
+              "404": { "description": "Firm unavailable to this caller" },
+              "409": { "description": "The DocuSign account is shared by multiple Firms" },
+              "503": { "description": "DocuSign connection or Contacts API unavailable" }
             }
           }
         },

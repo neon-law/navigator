@@ -514,3 +514,302 @@ async fn lawyer_asserted_secondary_email_resolves_without_changing_primary() {
     })
     .await;
 }
+
+async fn seed_synthetic_entity(
+    db: &store::application_store::ApplicationStore,
+    name: &str,
+) -> Uuid {
+    let kind = store::entity_types::find_or_create(db, "Synthetic graph write entity")
+        .await
+        .unwrap();
+    let jurisdiction = store::jurisdictions::find_or_create(
+        db,
+        &store::jurisdictions::NewJurisdiction::new("Synthetic graph write state", "SG", "state"),
+    )
+    .await
+    .unwrap();
+    store::entities::create(
+        db,
+        &store::entities::NewEntity {
+            name: name.into(),
+            entity_type_id: kind.id,
+            jurisdiction_id: jurisdiction.id,
+            phone: None,
+            url: None,
+            accounting_contact_id: None,
+            firm_anchor_key: None,
+        },
+    )
+    .await
+    .unwrap()
+    .id
+}
+
+struct GraphWriteFixture {
+    actor: Uuid,
+    firm: Uuid,
+    other_firm: Uuid,
+    homeless: Uuid,
+    client: Uuid,
+    analyst: Uuid,
+    manager: Uuid,
+    employer: Uuid,
+    creditor: Uuid,
+    project: Uuid,
+    token: String,
+    unrelated: String,
+}
+
+async fn seed_graph_write_fixture(
+    db: &store::application_store::ApplicationStore,
+) -> GraphWriteFixture {
+    let (actor, firm) = mailbox_lawyer(db, "Graph Write Lawyer", "graph-write-a").await;
+    let (stranger, other_firm) =
+        mailbox_lawyer(db, "Unrelated Graph Lawyer", "graph-write-b").await;
+    let homeless = lawyer(db, "No Firm Lawyer").await;
+    let client = store::persons::create(
+        db,
+        &NewPerson::with_role("Synthetic Client", "gw-client@example.com", Role::Client),
+    )
+    .await
+    .unwrap();
+    let analyst = store::persons::create(
+        db,
+        &NewPerson::new("Synthetic Analyst", "gw-analyst@example.com"),
+    )
+    .await
+    .unwrap();
+    let manager = store::persons::create(
+        db,
+        &NewPerson::new("Synthetic Manager", "gw-manager@example.com"),
+    )
+    .await
+    .unwrap();
+    let employer = seed_synthetic_entity(db, "Synthetic Collection Agency LLC").await;
+    let creditor = seed_synthetic_entity(db, "Synthetic Creditor Corp").await;
+    let project =
+        store::test_support::seed_project_on_firm(db, Some(firm), "Synthetic Graph Matter").await;
+    store::projects::add_participation(db, project.id, actor.id, "lawyer")
+        .await
+        .unwrap();
+    GraphWriteFixture {
+        actor: actor.id,
+        firm,
+        other_firm,
+        homeless: homeless.id,
+        client: client.id,
+        analyst: analyst.id,
+        manager: manager.id,
+        employer,
+        creditor,
+        project: project.id,
+        token: bearer(actor.id, Role::Lawyer),
+        unrelated: bearer(stranger.id, Role::Lawyer),
+    }
+}
+
+async fn assert_valid_edge_writes(app: &axum::Router, f: &GraphWriteFixture) {
+    let edges_url = "/app/api/graph/relationships";
+    let employs_req = Uuid::now_v7();
+    let employs_body = serde_json::json!({
+        "request_id": employs_req, "from": "entity", "from_id": f.employer, "to": "person",
+        "to_id": f.analyst, "kind": "employs", "project_id": f.project, "detail": "  verified employment  "
+    });
+    let (status, first) = post(app, edges_url, &f.token, &employs_body).await;
+    assert_eq!(status, StatusCode::CREATED, "{first:?}");
+    assert_eq!(first["id"], serde_json::json!(employs_req));
+    assert_eq!(first["kind"], "employs");
+    assert_eq!(first["source_kind"], "manual");
+    assert_eq!(first["confidence_pct"], 100);
+    assert_eq!(first["detail"], "verified employment");
+
+    // Retrying with the same request_id and payload is idempotent; reusing it for another edge is 409.
+    let (status, retried) = post(app, edges_url, &f.token, &employs_body).await;
+    assert_eq!(status, StatusCode::CREATED, "{retried:?}");
+    assert_eq!(retried["inserted_at"], first["inserted_at"]);
+    let (status, conflict) = post(
+        app,
+        edges_url,
+        &f.token,
+        &serde_json::json!({
+            "request_id": employs_req, "from": "entity", "from_id": f.employer,
+            "to": "entity", "to_id": f.creditor, "kind": "agent_of", "project_id": f.project
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{conflict:?}");
+    assert_eq!(conflict["error"], "relationship_request_conflict");
+
+    let (status, body) = post(
+        app,
+        edges_url,
+        &f.token,
+        &serde_json::json!({
+            "request_id": Uuid::now_v7(), "from": "entity", "from_id": f.employer,
+            "to": "entity", "to_id": f.creditor, "kind": "agent_of", "detail": "   "
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body:?}");
+    assert_eq!(body["kind"], "agent_of");
+    assert!(body["detail"].is_null());
+
+    for payload in [
+        serde_json::json!({"request_id": Uuid::now_v7(), "from": "person", "from_id": f.analyst, "to": "person", "to_id": f.manager, "kind": "reports_to", "firm_id": f.firm}),
+        serde_json::json!({"request_id": Uuid::now_v7(), "from": "person", "from_id": f.manager, "to": "entity", "to_id": f.employer, "kind": "of_counsel_to", "firm_id": f.firm}),
+    ] {
+        assert_eq!(
+            post(app, edges_url, &f.token, &payload).await.0,
+            StatusCode::CREATED
+        );
+    }
+}
+
+async fn assert_validation_and_missing_id_rejection(
+    app: &axum::Router,
+    db: &store::application_store::ApplicationStore,
+    f: &GraphWriteFixture,
+) {
+    let edges_url = "/app/api/graph/relationships";
+    for bad_kind in ["officer", "manages", "unknown"] {
+        let (status, body) = post(
+            app,
+            edges_url,
+            &f.token,
+            &serde_json::json!({"request_id": Uuid::now_v7(), "from": "entity", "from_id": f.employer, "to": "person", "to_id": f.analyst, "kind": bad_kind}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_kind}: {body:?}");
+        assert_eq!(body["error"], "invalid_relationship_kind");
+    }
+    for bad_endpoints in [
+        serde_json::json!({"request_id": Uuid::now_v7(), "from": "person", "from_id": f.analyst, "to": "entity", "to_id": f.employer, "kind": "employs"}),
+        serde_json::json!({"request_id": Uuid::now_v7(), "from": "entity", "from_id": f.employer, "to": "person", "to_id": f.analyst, "kind": "reports_to"}),
+        serde_json::json!({"request_id": Uuid::now_v7(), "from": "person", "from_id": f.analyst, "to": "person", "to_id": f.manager, "kind": "of_counsel_to"}),
+        serde_json::json!({"request_id": Uuid::now_v7(), "from": "person", "from_id": f.analyst, "to": "person", "to_id": f.analyst, "kind": "related_party"}),
+    ] {
+        let (status, body) = post(app, edges_url, &f.token, &bad_endpoints).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body:?}");
+        assert_eq!(body["error"], "invalid_relationship_endpoints");
+    }
+    let (status, body) = post(
+        app,
+        edges_url,
+        &f.token,
+        &serde_json::json!({"request_id": Uuid::now_v7(), "from": "entity", "from_id": f.employer, "to": "person", "to_id": f.analyst, "kind": "employs", "detail": "x".repeat(8193)}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body:?}");
+    assert_eq!(body["error"], "invalid_relationship_detail");
+
+    let entities_before = store::entities::all(db).await.unwrap().len();
+    let missing = Uuid::now_v7();
+    assert_eq!(
+        post(
+            app,
+            edges_url,
+            &f.token,
+            &serde_json::json!({"request_id": Uuid::now_v7(), "from": "entity", "from_id": missing, "to": "person", "to_id": f.analyst, "kind": "employs"}),
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert!(store::persons::find_by_id(db, missing)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        store::entities::all(db).await.unwrap().len(),
+        entities_before
+    );
+}
+
+async fn assert_scope_and_auth_boundaries(
+    app: &axum::Router,
+    db: &store::application_store::ApplicationStore,
+    f: &GraphWriteFixture,
+) {
+    let edges_url = "/app/api/graph/relationships";
+    let edge_body = serde_json::json!({
+        "request_id": Uuid::now_v7(), "from": "person", "from_id": f.manager, "to": "entity", "to_id": f.creditor, "kind": "of_counsel_to", "project_id": f.project
+    });
+    assert_eq!(
+        post(app, edges_url, "", &edge_body).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        post(app, edges_url, &bearer(f.client, Role::Client), &edge_body)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        post(app, edges_url, &f.unrelated, &edge_body).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        post(
+            app,
+            edges_url,
+            &f.token,
+            &serde_json::json!({"request_id": Uuid::now_v7(), "from": "person", "from_id": f.manager, "to": "entity", "to_id": f.creditor, "kind": "of_counsel_to", "firm_id": f.other_firm}),
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    let (status, body) = post(
+        app,
+        edges_url,
+        &f.token,
+        &serde_json::json!({"request_id": Uuid::now_v7(), "from": "person", "from_id": f.manager, "to": "entity", "to_id": f.creditor, "kind": "of_counsel_to", "project_id": f.project, "firm_id": f.other_firm}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body:?}");
+    assert_eq!(body["error"], "invalid_relationship_scope");
+    assert_eq!(
+        post(
+            app,
+            edges_url,
+            &bearer(f.homeless, Role::Lawyer),
+            &serde_json::json!({"request_id": Uuid::now_v7(), "from": "person", "from_id": f.manager, "to": "entity", "to_id": f.creditor, "kind": "of_counsel_to"}),
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    store::firms::add_membership(
+        db,
+        &store::firms::NewPersonFirmRole {
+            person_id: f.actor,
+            firm_id: f.other_firm,
+            membership: FirmMembership::Lawyer,
+            is_dri: false,
+        },
+    )
+    .await
+    .unwrap();
+    let (status, body) = post(
+        app,
+        edges_url,
+        &f.token,
+        &serde_json::json!({"request_id": Uuid::now_v7(), "from": "entity", "from_id": f.employer, "to": "person", "to_id": f.analyst, "kind": "employs"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body:?}");
+    assert_eq!(body["error"], "ambiguous_firm");
+}
+
+#[tokio::test]
+async fn explicit_relationship_edge_writes_land_attributed_and_enforce_boundaries() {
+    store::test_support::with_required_postgres(async {
+        let db = store::application_store::ApplicationStore::uninitialized();
+        let fixture = seed_graph_write_fixture(&db).await;
+        let app = graph_app(db.clone()).await;
+        assert_valid_edge_writes(&app, &fixture).await;
+        assert_validation_and_missing_id_rejection(&app, &db, &fixture).await;
+        assert_scope_and_auth_boundaries(&app, &db, &fixture).await;
+    })
+    .await;
+}

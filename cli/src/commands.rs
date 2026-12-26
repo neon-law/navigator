@@ -854,15 +854,7 @@ fn dispatch(cli: Cli) -> ExitCode {
         Command::LegalPlans { firm, host, action } => {
             runtime().block_on(crate::legal_plans::run(firm, host, action))
         }
-        Command::Firm {
-            action: FirmCmd::Rate { host, action },
-        } => runtime().block_on(crate::attorney_rates::firm(host.host.as_deref(), action)),
-        Command::Firm {
-            action: FirmCmd::StripeCustomers { host, action },
-        } => runtime().block_on(crate::billing::stripe_customers(
-            host.host.as_deref(),
-            action,
-        )),
+        Command::Firm { action } => runtime().block_on(run_firm_cmd(action)),
         Command::Assumptions { firm, host, action } => {
             runtime().block_on(crate::assumptions::run(firm, host, action))
         }
@@ -925,6 +917,20 @@ fn dispatch(cli: Cli) -> ExitCode {
             runtime().block_on(crate::billing::personal(host.host.as_deref(), json))
         }
         Command::Jj { action } => runtime().block_on(projects::jj_commands::run(action)),
+    }
+}
+
+async fn run_firm_cmd(action: FirmCmd) -> ExitCode {
+    match action {
+        FirmCmd::Rate { host, action } => {
+            crate::attorney_rates::firm(host.host.as_deref(), action).await
+        }
+        FirmCmd::StripeCustomers { host, action } => {
+            crate::billing::stripe_customers(host.host.as_deref(), action).await
+        }
+        FirmCmd::DocusignContacts { host, action } => {
+            crate::docusign_contacts::run(host.host.as_deref(), action).await
+        }
     }
 }
 
@@ -1439,6 +1445,11 @@ pub enum ProjectsCmd {
     Communication {
         #[command(subcommand)]
         action: CommunicationCmd,
+    },
+    /// Read or prepend to the Project's append-only, firm-internal Working Log.
+    Log {
+        #[command(subcommand)]
+        action: projects::working_log::WorkingLogCmd,
     },
     /// List events on the shared Project calendar.
     Calendar(projects::calendar::ProjectCalendarArgs),
@@ -2222,6 +2233,13 @@ pub enum FirmCmd {
         host: HostOpt,
         #[command(subcommand)]
         action: crate::attorney_rates::RateAction,
+    },
+    /// Sync active Persons on open Projects into the Firm's `DocuSign` address book.
+    DocusignContacts {
+        #[command(flatten)]
+        host: HostOpt,
+        #[command(subcommand)]
+        action: crate::docusign_contacts::DocuSignContactsCmd,
     },
 }
 
@@ -4324,6 +4342,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             )
             .await
         }
+        ProjectsCmd::Log { action } => projects::working_log::run(action).await,
         ProjectsCmd::Communication { action } => match action {
             CommunicationCmd::Retire {
                 id,

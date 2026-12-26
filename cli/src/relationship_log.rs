@@ -2,6 +2,7 @@ use std::{path::Path, process::ExitCode, time::Duration};
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
+use model::relationship_kinds::RelationshipKind;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -12,6 +13,8 @@ pub(super) enum Command {
     /// Append an observation about a Person or Entity to a Project. The
     /// lawyer and Firm graphs derive from Project observations.
     Add(Add),
+    /// Record a Relationship Edge between two existing records addressed by ID.
+    Edge(Edge),
 }
 
 #[derive(Args)]
@@ -42,6 +45,43 @@ pub(super) struct Add {
     host: super::HostOpt,
 }
 
+#[derive(Args)]
+#[command(
+    group(clap::ArgGroup::new("from").args(["from_person", "from_entity"]).required(true)),
+    group(clap::ArgGroup::new("to").args(["to_person", "to_entity"]).required(true)),
+)]
+pub(super) struct Edge {
+    /// ID of an existing source Person.
+    #[arg(long)]
+    from_person: Option<Uuid>,
+    /// ID of an existing source Entity.
+    #[arg(long)]
+    from_entity: Option<Uuid>,
+    /// ID of an existing target Person.
+    #[arg(long)]
+    to_person: Option<Uuid>,
+    /// ID of an existing target Entity.
+    #[arg(long)]
+    to_entity: Option<Uuid>,
+    /// Canonical Relationship Edge kind, such as `employs` or `agent_of`.
+    #[arg(long)]
+    kind: String,
+    /// Project code. Defaults to the current checkout's Project when `--firm` is omitted.
+    #[arg(long)]
+    project: Option<String>,
+    /// Firm ID for a Firm-scoped write.
+    #[arg(long)]
+    firm: Option<Uuid>,
+    /// Optional detail recorded on the edge.
+    #[arg(long)]
+    detail: Option<String>,
+    /// Reuse this ID to retry a Relationship Edge write.
+    #[arg(long)]
+    request_id: Option<Uuid>,
+    #[command(flatten)]
+    host: super::HostOpt,
+}
+
 #[derive(Serialize)]
 struct ObservationInput<'a> {
     request_id: Uuid,
@@ -56,22 +96,143 @@ struct ObservationInput<'a> {
     detail: &'a str,
 }
 
+#[derive(Serialize)]
+struct EdgeInput<'a> {
+    request_id: Uuid,
+    from: &'static str,
+    from_id: Uuid,
+    to: &'static str,
+    to_id: Uuid,
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    firm_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<&'a str>,
+}
+
 #[derive(Deserialize)]
 struct Receipt {
     id: Uuid,
 }
 
-pub(super) async fn run(Command::Add(args): Command) -> ExitCode {
-    match add(args).await {
-        Ok(receipt) => {
-            println!("Recorded Relationship Log {}", receipt.id);
-            ExitCode::SUCCESS
-        }
-        Err(error) => {
-            eprintln!("navigator relationship add: {error:#}");
-            ExitCode::FAILURE
-        }
+#[derive(Deserialize)]
+struct EdgeReceipt {
+    id: Uuid,
+    kind: String,
+}
+
+pub(super) async fn run(command: Command) -> ExitCode {
+    match command {
+        Command::Add(args) => match add(args).await {
+            Ok(receipt) => {
+                println!("Recorded Relationship Log {}", receipt.id);
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("navigator relationship add: {error:#}");
+                ExitCode::FAILURE
+            }
+        },
+        Command::Edge(args) => match record_edge(args).await {
+            Ok(receipt) => {
+                println!(
+                    "Recorded Relationship Edge {} ({})",
+                    receipt.id, receipt.kind
+                );
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("navigator relationship edge: {error:#}");
+                ExitCode::FAILURE
+            }
+        },
     }
+}
+
+async fn resolve_optional_scope(
+    host_opt: Option<String>,
+    project_opt: Option<String>,
+    firm_id: Option<Uuid>,
+) -> Result<(String, String, Option<Uuid>)> {
+    let manifest = projects::manifest::read(Path::new("."));
+    let host = host_opt.or_else(|| manifest.as_ref().and_then(|m| m.host.clone()));
+    let project = project_opt.or_else(|| {
+        if firm_id.is_some() {
+            None
+        } else {
+            manifest.and_then(|m| m.project)
+        }
+    });
+    let (base, token) = remote::resolve(host.as_deref())?;
+    let project_id = match project {
+        Some(code) => Some(projects::surfaces::resolve_project_id(&base, &token, &code).await?),
+        None => None,
+    };
+    Ok((base, token, project_id))
+}
+
+fn endpoint_pair(
+    person: Option<Uuid>,
+    entity: Option<Uuid>,
+    side: &str,
+) -> Result<(&'static str, Uuid)> {
+    match (person, entity) {
+        (Some(id), None) => Ok(("person", id)),
+        (None, Some(id)) => Ok(("entity", id)),
+        _ => anyhow::bail!("pass exactly one of --{side}-person or --{side}-entity"),
+    }
+}
+
+async fn record_edge(args: Edge) -> Result<EdgeReceipt> {
+    let kind: RelationshipKind = args.kind.parse().map_err(|_| {
+        anyhow::anyhow!(
+            "unknown Relationship Edge kind {:?}; expected one of: {}",
+            args.kind,
+            RelationshipKind::ALL.join(", ")
+        )
+    })?;
+    let (from, from_id) = endpoint_pair(args.from_person, args.from_entity, "from")?;
+    let (to, to_id) = endpoint_pair(args.to_person, args.to_entity, "to")?;
+    let (base, token, project_id) =
+        resolve_optional_scope(args.host.host, args.project, args.firm).await?;
+    let request = EdgeInput {
+        request_id: args.request_id.unwrap_or_else(Uuid::now_v7),
+        from,
+        from_id,
+        to,
+        to_id,
+        kind: kind.as_str(),
+        project_id,
+        firm_id: args.firm,
+        detail: args.detail.as_deref(),
+    };
+    send_edge(&base, &token, &request).await
+}
+
+async fn send_edge(base: &str, token: &str, request: &EdgeInput<'_>) -> Result<EdgeReceipt> {
+    let response = reqwest::Client::new()
+        .post(format!("{base}/app/api/graph/relationships"))
+        .timeout(Duration::from_secs(30))
+        .bearer_auth(token)
+        .json(request)
+        .send()
+        .await
+        .with_context(|| {
+            format!(
+                "connection failed; retry with --request-id {}",
+                request.request_id
+            )
+        })?;
+    let status = response.status();
+    if status != reqwest::StatusCode::CREATED {
+        anyhow::bail!("site refused the Relationship Edge (HTTP {status})");
+    }
+    response
+        .json()
+        .await
+        .context("read the Relationship Edge receipt")
 }
 
 async fn add(args: Add) -> Result<Receipt> {
@@ -251,5 +412,35 @@ mod tests {
         assert!(refused.contains("refused the observation (HTTP 403"));
         let both = add(args(Some(id))).await.err().unwrap().to_string();
         assert!(both.contains("exactly one of"), "{both}");
+    }
+
+    #[test]
+    fn endpoint_pair_requires_exactly_one_side() {
+        let id = Uuid::from_u128(9);
+        assert_eq!(
+            endpoint_pair(Some(id), None, "from").unwrap(),
+            ("person", id)
+        );
+        assert_eq!(endpoint_pair(None, Some(id), "to").unwrap(), ("entity", id));
+        assert!(endpoint_pair(None, None, "from").is_err());
+        assert!(endpoint_pair(Some(id), Some(id), "to").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_lost_edge_prints_the_id_that_retries_it() {
+        let request = EdgeInput {
+            request_id: Uuid::now_v7(),
+            from: "entity",
+            from_id: Uuid::nil(),
+            to: "person",
+            to_id: Uuid::nil(),
+            kind: "employs",
+            project_id: None,
+            firm_id: None,
+            detail: None,
+        };
+        let lost = send_edge("http://127.0.0.1:1", "synthetic", &request).await;
+        let error = lost.err().unwrap().to_string();
+        assert!(error.contains(&request.request_id.to_string()), "{error}");
     }
 }

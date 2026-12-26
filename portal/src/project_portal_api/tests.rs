@@ -488,7 +488,7 @@ async fn unavailable_client_records_do_not_produce_a_readiness_report() {
             .await
             .is_err());
         assert!(matches!(
-            super::client_can_open(&db, &contact, &project).await,
+            super::client_can_open(&db, contact.person_id, contact.role, project.id).await,
             Err(api::ApiError::Db(_))
         ));
         test_support::restore_table(&pg, "person_project_role").await;

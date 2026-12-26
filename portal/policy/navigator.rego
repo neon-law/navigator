@@ -155,12 +155,20 @@ route_allow if {
 
 ci_matter_content_denied if {
     input.session.source == "ci"
-    input.path == ["app", "api", "graph", "relationship-log"]
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "graph"
+    input.path[3] in {"relationship-log", "relationships"}
+    count(input.path) == 4
 }
 
-# A signed-in lawyer records observations in a Firm or its Project.
+# A signed-in lawyer records observations and Relationship Edges.
 route_allow if {
-    input.path == ["app", "api", "graph", "relationship-log"]
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "graph"
+    input.path[3] in {"relationship-log", "relationships"}
+    count(input.path) == 4
     input.method == "POST"
     is_lawyer(input.session)
 }
@@ -1068,6 +1076,26 @@ ci_matter_content_denied if {
     input.session.source == "ci"
 }
 
+# Working Log (LAW-385): GET and POST /app/api/projects/{id}/working-log.
+# Privileged, firm-internal, append-only session log; never client-visible and
+# never exposed to CI document-scoped sessions. No edit or delete verbs exist.
+project_working_log_path if {
+    count(input.path) == 5
+    array.slice(input.path, 0, 3) == ["app", "api", "projects"]
+    input.path[4] == "working-log"
+}
+
+route_allow if {
+    project_working_log_path
+    input.method in {"GET", "POST"}
+    is_lawyer(input.session)
+}
+
+ci_matter_content_denied if {
+    project_working_log_path
+    input.session.source == "ci"
+}
+
 route_allow if {
     count(input.path) == 6
     array.slice(input.path, 0, 3) == ["app", "api", "projects"]
@@ -1881,6 +1909,7 @@ route_allow if {
     not input.path[4] == "references"
     not input.path[4] == "handoffs"
     not input.path[4] == "drive-export"
+    not input.path[4] == "working-log"
     is_authenticated(input.session)
 }
 
@@ -3047,6 +3076,18 @@ route_allow if {
     is_lawyer(input.session)
 }
 
+# A lawyer plans client email for the Projects they can read; the handler scopes the rows.
+route_allow if {
+    input.path == ["app", "api", "mail", "plan"]
+    input.method == "POST"
+    is_lawyer(input.session)
+}
+
+ci_matter_content_denied if {
+    input.session.source == "ci"
+    input.path == ["app", "api", "mail", "plan"]
+}
+
 # A lawyer reads only their own mail signature; the handler checks the account.
 route_allow if {
     input.path == ["app", "api", "mail-signature"]
@@ -3288,7 +3329,7 @@ firm_docusign_path if {
     count(input.path) == 6
     array.slice(input.path, 0, 3) == ["app", "api", "firms"]
     input.path[4] == "docusign"
-    input.path[5] in {"health", "reconcile"}
+    input.path[5] in {"health", "reconcile", "contacts"}
 }
 
 route_allow if {
@@ -3301,7 +3342,7 @@ route_allow if {
 route_allow if {
     firm_docusign_path
     input.method == "POST"
-    input.path[5] == "reconcile"
+    input.path[5] in {"reconcile", "contacts"}
     is_admin(input.session)
 }
 

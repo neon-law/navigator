@@ -3499,14 +3499,16 @@ test_graph_views_are_read_only_and_shape_bound if {
 }
 
 test_relationship_log_write_requires_interactive_lawyer_tier if {
-    path := ["app", "api", "graph", "relationship-log"]
-    every session in [owner_session, admin_session, lawyer_session] {
-        authz.allow with input as {"path": path, "method": "POST", "session": session}
+    every leaf in ["relationship-log", "relationships"] {
+        path := ["app", "api", "graph", leaf]
+        every session in [owner_session, admin_session, lawyer_session] {
+            authz.allow with input as {"path": path, "method": "POST", "session": session}
+        }
+        every session in [clerk_session, client_session, null, object.union(owner_session, {"source": "ci"})] {
+            not authz.allow with input as {"path": path, "method": "POST", "session": session}
+        }
+        not authz.allow with input as {"path": path, "method": "GET", "session": lawyer_session}
     }
-    every session in [clerk_session, client_session, null, object.union(owner_session, {"source": "ci"})] {
-        not authz.allow with input as {"path": path, "method": "POST", "session": session}
-    }
-    not authz.allow with input as {"path": path, "method": "GET", "session": lawyer_session}
 }
 
 # ---------- The CLI's letterhead row door ----------
@@ -3832,6 +3834,26 @@ test_mail_signature_requires_a_lawyer_session if {
     not authz.allow with input as {"path": path, "method": "GET", "session": clerk_session}
     not authz.allow with input as {"path": path, "method": "GET", "session": client_session}
     not authz.allow with input as {"path": path, "method": "GET", "session": null}
+}
+
+test_client_email_plan_requires_interactive_lawyer_tier if {
+    path := ["app", "api", "mail", "plan"]
+    every session in [owner_session, admin_session, lawyer_session] {
+        authz.allow with input as {"path": path, "method": "POST", "session": session}
+    }
+    every session in [clerk_session, client_session, null, object.union(owner_session, {"source": "ci"})] {
+        not authz.allow with input as {"path": path, "method": "POST", "session": session}
+    }
+}
+
+test_working_log_requires_interactive_lawyer_tier if {
+    path := ["app", "api", "projects", "synthetic", "working-log"]
+    every method in ["GET", "POST"] {
+        authz.allow with input as {"path": path, "method": method, "session": lawyer_session}
+        every session in [clerk_session, client_session, null, object.union(owner_session, {"source": "ci"})] {
+            not authz.allow with input as {"path": path, "method": method, "session": session}
+        }
+    }
 }
 
 test_ci_cannot_read_mail_signatures if {
@@ -4266,4 +4288,18 @@ test_ci_never_reaches_document_index if {
 	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "document-index"], "method": "GET", "session": session}
 	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "document-index", "search"], "method": "POST", "session": session}
 	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "document-index", "refresh"], "method": "POST", "session": session}
+}
+
+# ---------- POST /app/api/firms/{id}/docusign/contacts (interactive Admin/Owner only) ----------
+
+test_firm_docusign_contacts_sync_is_admin_only if {
+	route := ["app", "api", "firms", "f1", "docusign", "contacts"]
+	authz.allow with input as {"path": route, "method": "POST", "session": admin_session}
+	authz.allow with input as {"path": route, "method": "POST", "session": owner_session}
+	not authz.allow with input as {"path": route, "method": "POST", "session": lawyer_session}
+	not authz.allow with input as {"path": route, "method": "POST", "session": clerk_session}
+	not authz.allow with input as {"path": route, "method": "POST", "session": client_session}
+	not authz.allow with input as {"path": route, "method": "POST", "session": null}
+	ci := object.union(admin_session, {"source": "ci", "scope": {"project_id": "p1"}})
+	not authz.allow with input as {"path": route, "method": "POST", "session": ci}
 }

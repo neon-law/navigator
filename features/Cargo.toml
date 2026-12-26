@@ -72,7 +72,15 @@ name = "compliance_filings_workflow_shapes"
 harness = false
 
 [[test]]
+name = "client_email_plan"
+harness = false
+
+[[test]]
 name = "nonprofit_workflow_shapes"
+harness = false
+
+[[test]]
+name = "docusign_contacts"
 harness = false
 
 [lints]

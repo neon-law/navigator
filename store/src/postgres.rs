@@ -107,6 +107,9 @@ mod inbox_tests;
 #[cfg(test)]
 mod contact_sync_tests;
 
+#[cfg(test)]
+mod docusign_contacts_tests;
+
 /// `store/postgres/migrations`, compiled in so the operator binary carries the
 /// exact SQL of its release.
 static MIGRATIONS: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/postgres/migrations");

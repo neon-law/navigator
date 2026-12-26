@@ -272,6 +272,7 @@ pub const POSTGRES_TABLES: &[&str] = &[
     "matter_invoice_replacement",
     "invoice_destination_approval",
     "stripe_customer",
+    "docusign_contact",
     // Keep schema-complete artifacts while excluding Chat rows and linked turns.
     "assistant_chat",
     "assistant_turn",
@@ -296,6 +297,7 @@ pub const POSTGRES_TABLES: &[&str] = &[
     "project_task_calendar_opt_out",
     "project_calendar_event_link",
     "project_task_reminders",
+    "working_log",
 ];
 
 /// Rows read per cursor fetch and written per Parquet row group.

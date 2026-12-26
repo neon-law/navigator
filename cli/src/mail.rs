@@ -145,6 +145,36 @@ impl DraftSignatureOptions {
 
 #[derive(Subcommand)]
 pub enum MailAction {
+    /// Build a read-only per-Project client email readiness plan for a template.
+    ///
+    /// Lists every readable Project once with its recipient, Brand CC address,
+    /// portal link, verified facts, and ready or held status. Never creates,
+    /// changes, or sends mail.
+    ///
+    /// List existing unsent drafts in your mailbox first, pass any matches with
+    /// `--draft-project` or `--draft-recipient`, then pass `--drafts-checked`.
+    /// Without `--drafts-checked`, otherwise-ready Projects are held with
+    /// `drafts_not_checked`.
+    ///
+    /// Assign the `do-not-email` Project Label to hold a Project for safety or
+    /// a dispute; removing or retiring that label lifts the hold.
+    Plan {
+        /// Template name to plan against (for example `client-update`).
+        #[arg(long)]
+        template: String,
+        /// Confirm you listed existing unsent drafts first and supplied any matches.
+        #[arg(long)]
+        drafts_checked: bool,
+        /// Project code that already has an unsent draft (repeatable).
+        #[arg(long = "draft-project")]
+        draft_projects: Vec<String>,
+        /// Recipient email address that already has an unsent draft (repeatable).
+        #[arg(long = "draft-recipient")]
+        draft_recipients: Vec<String>,
+        /// Navigator deployment. Defaults to the checkout manifest or active sign-in.
+        #[arg(long)]
+        host: Option<String>,
+    },
     /// Read the authorized Project's mailbox and unsent-draft interface.
     Route {
         /// Project code. Defaults to the checkout manifest.
@@ -2419,7 +2449,7 @@ pub async fn run(action: MailAction) -> ExitCode {
 }
 
 async fn run_selected(mut action: MailAction) -> Result<()> {
-    if let MailAction::Route { .. } | MailAction::Id { .. } = action {
+    if let MailAction::Route { .. } | MailAction::Id { .. } | MailAction::Plan { .. } = action {
         return run_inner(action, &gmail_client).await;
     }
     let host = match &action {
@@ -2614,9 +2644,57 @@ async fn save_plan_first_contact_on(
     Ok(saved.id)
 }
 
+async fn request_client_email_plan(
+    host: Option<&str>,
+    request: &model::mail_plan::ClientEmailPlanRequest,
+) -> Result<model::mail_plan::ClientEmailPlan> {
+    let inferred = provider_settings::selected_host(host);
+    let (base, token) = crate::remote::resolve(inferred.as_deref())?;
+    let response = reqwest::Client::new()
+        .post(format!("{base}/app/api/mail/plan"))
+        .bearer_auth(token)
+        .json(request)
+        .send()
+        .await
+        .context("requesting client email plan")?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        return Err(anyhow!(
+            "client email plan failed with HTTP {}: {}",
+            status.as_u16(),
+            body.trim()
+        ));
+    }
+    response
+        .json::<model::mail_plan::ClientEmailPlan>()
+        .await
+        .context("decoding client email plan")
+}
+
 #[allow(clippy::too_many_lines)] // one dispatch arm per verb; each arm delegates
 async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
     match action {
+        MailAction::Plan {
+            template,
+            drafts_checked,
+            draft_projects,
+            draft_recipients,
+            host,
+        } => {
+            let plan = request_client_email_plan(
+                host.as_deref(),
+                &model::mail_plan::ClientEmailPlanRequest {
+                    template,
+                    drafts_checked,
+                    existing_draft_projects: draft_projects,
+                    existing_draft_recipients: draft_recipients,
+                },
+            )
+            .await?;
+            println!("{}", serde_json::to_string_pretty(&plan)?);
+            Ok(())
+        }
         MailAction::Route { project, host } => {
             let project = FilingProject::resolve((project.as_deref(), host.as_deref())).await?;
             let settings = provider_settings::for_project(&project).await?;
@@ -13130,6 +13208,86 @@ mod site_selected_verb_tests {
             error.to_string().contains("hudson ops gmail-client"),
             "{error}"
         );
+    }
+
+    #[tokio::test]
+    async fn the_plan_verb_posts_read_only_plan_without_touching_gmail() {
+        let (server, login) = outlook_site().await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/mail/plan"))
+            .and(wiremock::matchers::body_json(json!({
+                "template": "client-update",
+                "drafts_checked": true,
+                "existing_draft_projects": ["syn-drafted"],
+                "existing_draft_recipients": ["draft@client.test"],
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "template": "client-update",
+                "rows": [{
+                    "project_id": Uuid::from_u128(10),
+                    "project_code": "syn-drafted",
+                    "project_name": "Synthetic Drafted",
+                    "recipient": {
+                        "person_id": Uuid::from_u128(11),
+                        "name": "Ada Synthetic",
+                        "email": "draft@client.test"
+                    },
+                    "brand_cc": "contact@neonlaw.com",
+                    "portal_link": "https://www.neonlaw.com/portal/projects/syn-drafted",
+                    "facts": {
+                        "project_status": "open",
+                        "brand": "neon",
+                        "closure_reason": null,
+                        "signed_letter_visible": true,
+                        "signed_letter_name": "2026.12.01_engagement-letter_signed.pdf",
+                        "visible_documents": ["2026.12.01_engagement-letter_signed.pdf"]
+                    },
+                    "readiness": {
+                        "status": "held",
+                        "reasons": ["existing_unsent_draft"]
+                    }
+                }]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        run_inner(
+            MailAction::Plan {
+                template: "client-update".into(),
+                drafts_checked: true,
+                draft_projects: vec!["syn-drafted".into()],
+                draft_recipients: vec!["draft@client.test".into()],
+                host: Some(server.uri()),
+            },
+            &no_gmail,
+        )
+        .await
+        .unwrap();
+        server.verify().await;
+        drop(login);
+
+        let (error_server, _err_login) = outlook_site().await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/mail/plan"))
+            .respond_with(
+                ResponseTemplate::new(400).set_body_json(json!({"error": "template is required"})),
+            )
+            .expect(1)
+            .mount(&error_server)
+            .await;
+        let err = run_inner(
+            MailAction::Plan {
+                template: String::new(),
+                drafts_checked: false,
+                draft_projects: Vec::new(),
+                draft_recipients: Vec::new(),
+                host: Some(error_server.uri()),
+            },
+            &no_gmail,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("HTTP 400"), "{err}");
     }
 
     #[tokio::test]

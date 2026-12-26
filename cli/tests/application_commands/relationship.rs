@@ -93,3 +93,93 @@ async fn relationship_add_accepts_a_person_email_without_a_directory_search() {
         .await
         .refused(2, "cannot be used with");
 }
+
+#[tokio::test]
+async fn relationship_edge_records_typed_edge_between_existing_ids() {
+    let site = Site::start().await;
+    let entity = Uuid::now_v7().to_string();
+    let person = Uuid::now_v7().to_string();
+    let firm = Uuid::now_v7().to_string();
+    let edge_id = Uuid::now_v7();
+    let endpoint = "/app/api/graph/relationships";
+    let base = [
+        "relationship",
+        "edge",
+        "--from-entity",
+        &entity,
+        "--to-person",
+        &person,
+    ];
+
+    site.navigator(&[&base[..], &["--kind", "officer"]].concat())
+        .await
+        .refused(1, "unknown Relationship Edge kind");
+
+    let project_args = [&base[..], &["--kind", "employs", "--project", "sample"]].concat();
+    site.navigator(&project_args)
+        .await
+        .refused(1, "site refused the Relationship Edge (HTTP 404 Not Found)");
+
+    site.answer(
+        "POST",
+        endpoint,
+        201,
+        json!({ "id": edge_id, "kind": "employs" }),
+    )
+    .await;
+    let edge_id_str = edge_id.to_string();
+    let detailed = [
+        &project_args[..],
+        &[
+            "--detail",
+            "Synthetic employment record",
+            "--request-id",
+            &edge_id_str,
+        ],
+    ]
+    .concat();
+    let ran = site.navigator(&detailed).await;
+    assert_eq!(
+        ran.succeeded().trim(),
+        format!("Recorded Relationship Edge {edge_id} (employs)")
+    );
+    assert_eq!(
+        site.last_request().await.2,
+        Some(json!({
+            "request_id": edge_id,
+            "from": "entity", "from_id": entity, "to": "person", "to_id": person,
+            "kind": "employs", "project_id": site.project, "detail": "Synthetic employment record",
+        }))
+    );
+
+    let firm_req = Uuid::now_v7();
+    let firm_req_str = firm_req.to_string();
+    let ran = site
+        .navigator(&[
+            "relationship",
+            "edge",
+            "--from-person",
+            &person,
+            "--to-entity",
+            &entity,
+            "--kind",
+            "of_counsel_to",
+            "--firm",
+            &firm,
+            "--request-id",
+            &firm_req_str,
+        ])
+        .await;
+    assert_eq!(
+        ran.succeeded().trim(),
+        format!("Recorded Relationship Edge {edge_id} (employs)")
+    );
+    assert_eq!(
+        site.last_request().await.2,
+        Some(json!({
+            "request_id": firm_req,
+            "from": "person", "from_id": person, "to": "entity", "to_id": entity,
+            "kind": "of_counsel_to", "firm_id": firm,
+        }))
+    );
+}

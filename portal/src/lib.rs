@@ -237,6 +237,7 @@ pub(crate) mod source_imports_api;
 mod stripe_customers_api;
 pub(crate) mod time_proposals_api;
 pub(crate) mod time_tracking_api;
+pub(crate) mod working_log_api;
 mod workspace_search;
 /// Shared billing types and Stripe operations.
 pub use billing;

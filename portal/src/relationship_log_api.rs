@@ -1,4 +1,5 @@
-//! Authenticated Relationship Log writes and observations attached to graph reads.
+//! Authenticated Relationship Log and Relationship Edge writes plus observations
+//! attached to graph reads.
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -9,7 +10,9 @@ use uuid::Uuid;
 
 use super::{bad_request, graph_store, participates_as_firm, ApiError, ApiState, LawyerSession};
 
+use model::relationship_kinds::RelationshipKind;
 use store::relationship_logs::scoped as graph_logs;
+use store::relationships::{Endpoint, NewRelationship, RelationshipAttribution, SOURCE_MANUAL};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,15 +28,255 @@ pub(super) struct RecordRelationshipObservation {
     detail: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum GraphEndpoint {
+    Person,
+    Entity,
+}
+
+impl From<GraphEndpoint> for Endpoint {
+    fn from(endpoint: GraphEndpoint) -> Self {
+        match endpoint {
+            GraphEndpoint::Person => Self::Person,
+            GraphEndpoint::Entity => Self::Entity,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RecordRelationshipEdge {
+    request_id: Uuid,
+    from: GraphEndpoint,
+    from_id: Uuid,
+    to: GraphEndpoint,
+    to_id: Uuid,
+    kind: String,
+    #[serde(default)]
+    project_id: Option<Uuid>,
+    #[serde(default)]
+    firm_id: Option<Uuid>,
+    #[serde(default)]
+    detail: Option<String>,
+}
+
+#[derive(Serialize)]
+struct RelationshipEdgeReceipt {
+    id: Uuid,
+    #[serde(flatten)]
+    edge: store::relationships::Relationship,
+}
+
+fn interactive_lawyer_actor(lawyer: &LawyerSession) -> Result<Uuid, ApiError> {
+    let actor_id = lawyer.0.person_id.ok_or(ApiError::Forbidden)?;
+    if lawyer.0.scope.is_some() || lawyer.0.source == crate::session::SessionSource::Ci {
+        return Err(ApiError::Forbidden);
+    }
+    Ok(actor_id)
+}
+
+enum ScopeResolution {
+    Resolved {
+        firm_id: Uuid,
+        project_id: Option<Uuid>,
+    },
+    Rejected(Response),
+}
+
+async fn resolve_write_scope(
+    state: &ApiState,
+    lawyer: &LawyerSession,
+    actor_id: Uuid,
+    firm_id: Option<Uuid>,
+    project_id: Option<Uuid>,
+) -> Result<ScopeResolution, ApiError> {
+    if let Some(project_id) = project_id {
+        if !participates_as_firm(state, lawyer, project_id).await {
+            return Err(ApiError::NotFound);
+        }
+        let project_firm_id = store::projects::find_by_id(&state.application_store, project_id)
+            .await
+            .map_err(|e| ApiError::Db(e.to_string()))?
+            .and_then(|project| project.firm_id)
+            .ok_or(ApiError::NotFound)?;
+        if let Some(requested_firm) = firm_id {
+            if requested_firm != project_firm_id {
+                return Ok(ScopeResolution::Rejected(bad_request(
+                    "invalid_relationship_scope",
+                    "firm_id does not match the Project's Firm.",
+                )));
+            }
+        }
+        if !has_relationship_log_membership(state, lawyer, project_firm_id).await {
+            return Err(ApiError::NotFound);
+        }
+        return Ok(ScopeResolution::Resolved {
+            firm_id: project_firm_id,
+            project_id: Some(project_id),
+        });
+    }
+    if let Some(firm_id) = firm_id {
+        if !has_relationship_log_membership(state, lawyer, firm_id).await {
+            return Err(ApiError::NotFound);
+        }
+        return Ok(ScopeResolution::Resolved {
+            firm_id,
+            project_id: None,
+        });
+    }
+    let memberships = store::firms::memberships_for_person(&state.application_store, actor_id)
+        .await
+        .map_err(|e| ApiError::Db(e.to_string()))?;
+    let mut authorized = Vec::new();
+    for membership in memberships {
+        if !authorized.contains(&membership.firm_id)
+            && has_relationship_log_membership(state, lawyer, membership.firm_id).await
+        {
+            authorized.push(membership.firm_id);
+        }
+    }
+    match authorized.as_slice() {
+        [only] => Ok(ScopeResolution::Resolved {
+            firm_id: *only,
+            project_id: None,
+        }),
+        [] => Err(ApiError::NotFound),
+        _ => Ok(ScopeResolution::Rejected(bad_request(
+            "ambiguous_firm",
+            "Supply project_id or firm_id when you belong to more than one Firm.",
+        ))),
+    }
+}
+
+async fn ensure_endpoint_exists(
+    application_store: &store::application_store::ApplicationStore,
+    endpoint: Endpoint,
+    id: Uuid,
+) -> Result<(), ApiError> {
+    let found = match endpoint {
+        Endpoint::Person => store::persons::find_by_id(application_store, id)
+            .await
+            .map_err(|e| ApiError::Db(e.to_string()))?
+            .is_some(),
+        Endpoint::Entity => store::entities::find_by_id(application_store, id)
+            .await
+            .map_err(|e| ApiError::Db(e.to_string()))?
+            .is_some(),
+    };
+    if !found {
+        return Err(ApiError::NotFound);
+    }
+    Ok(())
+}
+
+fn endpoints_match_kind(kind: RelationshipKind, from: Endpoint, to: Endpoint) -> bool {
+    match kind {
+        RelationshipKind::Employs => from == Endpoint::Entity && to == Endpoint::Person,
+        RelationshipKind::ReportsTo => from == Endpoint::Person && to == Endpoint::Person,
+        RelationshipKind::OfCounselTo => to == Endpoint::Entity,
+        _ => true,
+    }
+}
+
+pub(super) async fn record_relationship_edge(
+    State(state): State<ApiState>,
+    lawyer: LawyerSession,
+    Json(input): Json<RecordRelationshipEdge>,
+) -> Result<Response, ApiError> {
+    let actor_id = interactive_lawyer_actor(&lawyer)?;
+    let Ok(kind) = input.kind.parse::<RelationshipKind>() else {
+        return Ok(bad_request(
+            "invalid_relationship_kind",
+            "Supply a canonical Relationship Edge kind.",
+        ));
+    };
+    let (from, to) = (Endpoint::from(input.from), Endpoint::from(input.to));
+    if (from == to && input.from_id == input.to_id) || !endpoints_match_kind(kind, from, to) {
+        return Ok(bad_request(
+            "invalid_relationship_endpoints",
+            "Endpoint types do not match the Relationship Edge kind.",
+        ));
+    }
+    let detail = match input.detail {
+        Some(raw) if raw.len() > 8192 => {
+            return Ok(bad_request(
+                "invalid_relationship_detail",
+                "Supply a detail of up to 8 KiB.",
+            ));
+        }
+        Some(raw) => {
+            let trimmed = raw.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        }
+        None => None,
+    };
+    let (firm_id, project_id) =
+        match resolve_write_scope(&state, &lawyer, actor_id, input.firm_id, input.project_id)
+            .await?
+        {
+            ScopeResolution::Resolved {
+                firm_id,
+                project_id,
+            } => (firm_id, project_id),
+            ScopeResolution::Rejected(response) => return Ok(response),
+        };
+    ensure_endpoint_exists(&state.application_store, from, input.from_id).await?;
+    ensure_endpoint_exists(&state.application_store, to, input.to_id).await?;
+    if let Err(response) = graph_store().await {
+        return Ok(response);
+    }
+    let edge = match store::relationships::record_attributed(
+        &state.application_store,
+        &NewRelationship {
+            from,
+            from_id: input.from_id,
+            to,
+            to_id: input.to_id,
+            kind: kind.as_str().to_owned(),
+            confidence_pct: 100,
+            source_kind: SOURCE_MANUAL.to_owned(),
+            source_id: Some(input.request_id),
+            detail,
+        },
+        RelationshipAttribution {
+            request_id: input.request_id,
+            firm_id,
+            project_id,
+            actor_person_id: actor_id,
+        },
+    )
+    .await
+    {
+        Ok(edge) => edge,
+        Err(store::relationships::RelationshipError::RequestConflict) => {
+            return Ok((
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "error": "relationship_request_conflict",
+                    "message": "this request_id was already used for a different Relationship Edge."
+                })),
+            )
+                .into_response());
+        }
+        Err(error) => return Err(ApiError::Db(error.to_string())),
+    };
+    Ok((
+        StatusCode::CREATED,
+        Json(RelationshipEdgeReceipt {
+            id: input.request_id,
+            edge,
+        }),
+    )
+        .into_response())
+}
+
 pub(super) async fn record_relationship_observation(
     State(state): State<ApiState>,
     lawyer: LawyerSession,
     Json(input): Json<RecordRelationshipObservation>,
 ) -> Result<Response, ApiError> {
-    let actor_id = lawyer.0.person_id.ok_or(ApiError::Forbidden)?;
-    if lawyer.0.scope.is_some() || lawyer.0.source == crate::session::SessionSource::Ci {
-        return Err(ApiError::Forbidden);
-    }
+    let actor_id = interactive_lawyer_actor(&lawyer)?;
     if input.action.is_empty()
         || input.action.len() > 48
         || !input

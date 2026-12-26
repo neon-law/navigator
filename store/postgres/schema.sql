@@ -9319,6 +9319,71 @@ ALTER TABLE firm ADD CONSTRAINT firm_plan_contact_email_format CHECK (plan_conta
 ALTER TABLE project_task_events DROP CONSTRAINT project_task_events_source_check;
 ALTER TABLE project_task_events ADD CONSTRAINT project_task_events_source_check CHECK (source IN ('google', 'forgejo', 'project_close'));
 
+-- Migration: 20261226150000_create_working_log.sql
+-- Append-only, firm-internal session log per Project, read newest first.
+CREATE TABLE working_log (
+    id UUID PRIMARY KEY,
+    sequence BIGINT GENERATED ALWAYS AS IDENTITY NOT NULL,
+    project_id UUID NOT NULL REFERENCES project(id),
+    author_person_id UUID REFERENCES person(id),
+    body TEXT NOT NULL CHECK (length(btrim(body)) > 0),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX working_log_project_order ON working_log (project_id, created_at DESC, sequence DESC);
+
+CREATE FUNCTION reject_working_log_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'UPDATE'
+       AND NEW.id IS NOT DISTINCT FROM OLD.id
+       AND NEW.sequence IS NOT DISTINCT FROM OLD.sequence
+       AND NEW.project_id IS NOT DISTINCT FROM OLD.project_id
+       AND NEW.body IS NOT DISTINCT FROM OLD.body
+       AND NEW.created_at IS NOT DISTINCT FROM OLD.created_at
+       AND OLD.author_person_id IS NOT NULL
+       AND NEW.author_person_id IS NOT NULL
+       AND current_setting('navigator.merging_person', true) = OLD.author_person_id::text
+    THEN
+        RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'Working log entries are append-only and cannot be edited or deleted';
+END;
+$$;
+CREATE TRIGGER working_log_immutable
+    BEFORE UPDATE OR DELETE ON working_log
+    FOR EACH ROW EXECUTE FUNCTION reject_working_log_mutation();
+
+-- Migration: 20261226160000_preserve_explicit_relationship_attribution.sql
+CREATE OR REPLACE FUNCTION attribute_project_relationship() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.firm_id IS NOT NULL THEN
+        RETURN NEW;
+    END IF;
+    SELECT l.actor_person_id, l.project_id, p.firm_id
+    INTO NEW.actor_person_id, NEW.project_id, NEW.firm_id
+    FROM relationship_log l
+    JOIN project p ON p.id = l.project_id
+    WHERE l.id::text = NEW.source_id #>> '{}'
+      AND l.subject_type = 'project' AND l.subject_id = l.project_id
+      AND l.action = 'adversity_recorded'
+    FOR SHARE OF p;
+    RETURN NEW;
+END
+$$;
+
+-- Migration: 20261226170000_docusign_contacts.sql
+CREATE TABLE docusign_contact (
+    firm_id UUID NOT NULL REFERENCES firm(id) ON DELETE CASCADE,
+    docusign_account_id TEXT NOT NULL,
+    -- No foreign key: the link outlives a deleted Person so the next sync can remove the contact.
+    person_id UUID NOT NULL,
+    contact_id TEXT NOT NULL,
+    inserted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (firm_id, docusign_account_id, person_id),
+    UNIQUE (firm_id, docusign_account_id, contact_id)
+);
+
 -- Migration: 20261226190000_invoice_debit.sql
 -- A bank debit takes days to clear, and Stripe credits the invoice only once it does. This row is the debit's
 -- state machine: clearing, then cleared or failed. It never counts as money received.

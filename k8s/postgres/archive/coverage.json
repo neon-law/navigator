@@ -737,6 +737,13 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "docusign_contact",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "durable_object_handover",
         "kind": "table",
         "accessible": true
@@ -1381,6 +1388,20 @@
         "schema": "public",
         "name": "workspace_credit_movement",
         "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "working_log",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "working_log_sequence_seq",
+        "kind": "sequence",
         "accessible": true
       },
       {

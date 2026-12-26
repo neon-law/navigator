@@ -155,6 +155,56 @@ pub(super) async fn reconcile_completions(
         .into_response())
 }
 
+#[derive(Deserialize, Default)]
+pub(super) struct SyncContactsRequest {
+    #[serde(default)]
+    dry_run: bool,
+}
+
+pub(super) async fn sync_contacts(
+    State(state): State<ApiState>,
+    super::AdminSession(session): super::AdminSession,
+    Path(firm): Path<Uuid>,
+    Json(body): Json<SyncContactsRequest>,
+) -> Result<Response, ApiError> {
+    use crate::signature_adoption::internal;
+    use store::{docusign_contacts, postgres::PostgresDb};
+
+    let provider = administration_provider(&state, &session, firm).await?;
+    if !crate::docusign_completion::unique_account(
+        &state.application_store,
+        state.signature_provider.as_ref(),
+        firm,
+        provider.account_id(),
+    )
+    .await
+    .map_err(internal)?
+    {
+        return Ok(refusal(
+            StatusCode::CONFLICT,
+            "shared_docusign_account",
+            "Connect this DocuSign account to a single Firm before syncing contacts.",
+        ));
+    }
+    let pg = PostgresDb::application().await.map_err(internal)?;
+    let report = docusign_contacts::sync_firm_contacts(
+        &pg,
+        firm,
+        provider.account_id(),
+        &provider,
+        body.dry_run,
+    )
+    .await
+    .map_err(|error| match error {
+        docusign_contacts::DocuSignContactsError::Provider(msg)
+        | docusign_contacts::DocuSignContactsError::ReplyLost(msg) => {
+            ApiError::SignatureUnavailable(crate::signature::SignatureError::Provider(msg))
+        }
+        docusign_contacts::DocuSignContactsError::Db(msg) => internal(msg),
+    })?;
+    Ok((StatusCode::OK, Json(report)).into_response())
+}
+
 /// DocuSign's limit on `voidedReason`.
 const VOID_REASON_MAX: usize = 200;
 

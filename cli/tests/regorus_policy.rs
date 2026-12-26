@@ -580,9 +580,11 @@ fn regorus_matches_every_checked_in_policy_decision() {
     // Drive Export start and read admit Lawyer and deny Client, Clerk, and anonymous callers.
     // Reserving a Deadline work block requires an interactive lawyer-tier session.
     // Participating lawyers can enter the portal Project Documents routes.
+    // The client email plan and the Working Log each require an interactive lawyer-tier session.
+    // Firm DocuSign contact sync admits interactive admins and denies lawyer, clerk, client, anonymous, and CI callers.
     assert_eq!(
         test_names.len(),
-        787,
+        790,
         "the policy decision inventory changed; review every new or removed rule"
     );
 
