@@ -5034,11 +5034,19 @@ pub fn app_brand_blog_router(
     csrf_page_router(
         APP_BRAND_BLOG_PATH,
         webapp::brand_blog_posts::BrandBlogCatalog,
+        application_store.clone(),
+        sessions.clone(),
+        policy.clone(),
+        auth.clone(),
+    )
+    .merge(csrf_page_router(
+        webapp::brand_blog_posts::POST_SHOW_PATH,
+        webapp::brand_blog_posts::BlogPostShow,
         application_store,
         sessions,
         policy,
         auth,
-    )
+    ))
 }
 
 pub fn social_dashboard_router(

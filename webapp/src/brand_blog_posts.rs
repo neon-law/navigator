@@ -1,12 +1,14 @@
 //! Firm content catalog for Brand-scoped Blog Posts.
 //!
-//! The catalog, dashboard, and calendar read the `post` and
+//! The catalog, dashboard, calendar, and Post detail read the `post` and
 //! `social_publication` tables. The native form schedules approved Posts through
 //! the same command as the CLI. These pages show the
 //! declared video and orientation, the measured orientation, and why each
 //! provider would refuse the Post. The schedule on each page is read
 //! from those tables alone, so it does not depend on which durable workflow
 //! engine sends the Posts. A cancellation holds a future schedule.
+
+use std::collections::BTreeMap;
 
 use chrono::Utc;
 #[cfg(any(feature = "server", test))]
@@ -18,6 +20,7 @@ use crate::components::{Choice, Field, FormCard, Heading};
 use crate::people::ViewerRole;
 
 pub const APP_PATH: &str = "/app/admin/blog";
+pub const POST_SHOW_PATH: &str = "/app/admin/blog/{id}";
 
 /// The social publishing calendar, where scheduled Posts can be cancelled.
 const SOCIAL_CALENDAR_PATH: &str = "/app/social/calendar";
@@ -143,6 +146,8 @@ pub struct SocialPublicationRow {
 pub struct BlogCatalogPage {
     pub role: ViewerRole,
     pub brands: Vec<String>,
+    #[serde(default)]
+    brand_labels: BTreeMap<String, String>,
     pub rows: Vec<BlogPostRow>,
     pub social_accounts: Vec<SocialAccountChoice>,
     pub publications: Vec<SocialPublicationRow>,
@@ -150,6 +155,8 @@ pub struct BlogCatalogPage {
     pub error: Option<String>,
     pub uploaded_video: Option<UploadedVideo>,
     pub brand_filter: Option<String>,
+    #[serde(default)]
+    post_copy: Option<PostCopy>,
     pub tokens_href: String,
     pub firm_name: String,
     #[serde(default)]
@@ -162,6 +169,12 @@ pub struct BlogCatalogPage {
     pub(crate) shell: crate::inbox::InboxShell,
     #[serde(default)]
     pub(crate) logo: Option<crate::components::AppLogo>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PostCopy {
+    description: String,
+    website_href: Option<String>,
 }
 
 /// A UTC calendar month carried with the authorized catalog response.
@@ -273,8 +286,56 @@ fn post_providers(page: &BlogCatalogPage, row: &BlogPostRow) -> String {
 }
 
 #[server]
-#[allow(clippy::too_many_lines)]
 pub async fn blog_catalog_page() -> Result<BlogCatalogPage, ServerFnError> {
+    load_blog_catalog(CatalogScope::All).await
+}
+
+#[server]
+async fn social_calendar_page() -> Result<BlogCatalogPage, ServerFnError> {
+    use store::config::{sample_matters, DeploymentEnvironment};
+    let environment =
+        DeploymentEnvironment::from_env().map_err(|error| ServerFnError::new(error.to_string()))?;
+    let simulated =
+        sample_matters(environment).map_err(|error| ServerFnError::new(error.to_string()))?;
+    load_blog_catalog(CatalogScope::Calendar {
+        production: environment == DeploymentEnvironment::Production && !simulated,
+    })
+    .await
+}
+
+#[server]
+async fn blog_post_show_page() -> Result<BlogCatalogPage, ServerFnError> {
+    use axum::extract::Path;
+    use dioxus_fullstack_core::FullstackContext;
+    let id = FullstackContext::extract::<Path<uuid::Uuid>, _>().await;
+    let Path(id) = match id {
+        Ok(id) => id,
+        Err(_) => {
+            FullstackContext::commit_http_status(axum::http::StatusCode::NOT_FOUND, None);
+            return Ok(BlogCatalogPage::default());
+        }
+    };
+    load_blog_catalog(CatalogScope::Post(id)).await
+}
+
+#[cfg(feature = "server")]
+#[derive(Clone, Copy)]
+enum CatalogScope {
+    All,
+    Calendar { production: bool },
+    Post(uuid::Uuid),
+}
+
+#[cfg(any(feature = "server", test))]
+fn scope_calendar_brands(brands: &mut Vec<String>, only_brand: Option<&str>) {
+    if let Some(key) = only_brand {
+        brands.retain(|brand| brand == key);
+    }
+}
+
+#[cfg(feature = "server")]
+#[allow(clippy::too_many_lines)]
+async fn load_blog_catalog(scope: CatalogScope) -> Result<BlogCatalogPage, ServerFnError> {
     let role = crate::admin_listing::require_admin().await?;
     let application_store = consume_context::<store::application_store::ApplicationStore>();
     let person = crate::admin_listing::injected_person_id()
@@ -285,7 +346,7 @@ pub async fn blog_catalog_page() -> Result<BlogCatalogPage, ServerFnError> {
         ViewerRole::Admin => store::persons::Role::Admin,
         _ => return Err(ServerFnError::new("admin access required")),
     };
-    let brands = store::posts::manageable_brand_keys(&application_store, store_role, person)
+    let mut brands = store::posts::manageable_brand_keys(&application_store, store_role, person)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))?;
     let posts = store::posts::for_actor(&application_store, store_role, person)
@@ -297,7 +358,23 @@ pub async fn blog_catalog_page() -> Result<BlogCatalogPage, ServerFnError> {
             .ok()
             .map(|axum::extract::Query(query)| query)
             .unwrap_or_default();
-    let brand_filter = query.brand_key.filter(|brand| brands.contains(brand));
+    let brand_labels = if let CatalogScope::Calendar { production } = scope {
+        let key = views::brand::BrandKey::GuiebShook.as_str();
+        scope_calendar_brands(&mut brands, production.then_some(key));
+        BTreeMap::from([(
+            key.to_owned(),
+            views::brand::GUIEB_SHOOK_BRANDING
+                .firm
+                .legal_entity
+                .to_owned(),
+        )])
+    } else {
+        BTreeMap::new()
+    };
+    let mut brand_filter = query.brand_key.filter(|brand| brands.contains(brand));
+    if matches!(scope, CatalogScope::Calendar { .. }) && brands.len() == 1 {
+        brand_filter = brands.first().cloned();
+    }
     let uploaded_video = match query.video_asset.as_deref() {
         Some(key) => store::posts::find_video(&application_store, key)
             .await
@@ -313,17 +390,51 @@ pub async fn blog_catalog_page() -> Result<BlogCatalogPage, ServerFnError> {
     };
     let posts = posts
         .into_iter()
-        .filter(|post| {
-            brand_filter
-                .as_ref()
-                .is_none_or(|brand| brand == &post.brand_key)
+        .filter(|post| match scope {
+            CatalogScope::Post(id) => post.id == id,
+            _ => {
+                brands.contains(&post.brand_key)
+                    && brand_filter
+                        .as_ref()
+                        .is_none_or(|brand| brand == &post.brand_key)
+            }
         })
         .collect::<Vec<_>>();
+    let post_copy = if matches!(scope, CatalogScope::Post(_)) {
+        let Some(post) = posts.first() else {
+            dioxus_fullstack_core::FullstackContext::commit_http_status(
+                axum::http::StatusCode::NOT_FOUND,
+                None,
+            );
+            return Ok(BlogCatalogPage::default());
+        };
+        let website_href = if post.status == "published" {
+            store::brands::find_by_key(&application_store, &post.brand_key)
+                .await
+                .map_err(|error| ServerFnError::new(error.to_string()))?
+                .and_then(|brand| brand.website_url)
+                .map(|origin| {
+                    format!(
+                        "{}/blog/{}",
+                        origin.trim_end_matches('/'),
+                        views::slug::to_url(&post.slug)
+                    )
+                })
+        } else {
+            None
+        };
+        Some(PostCopy {
+            description: post.description.clone(),
+            website_href,
+        })
+    } else {
+        None
+    };
     let social_accounts = store::social_accounts::for_actor(&application_store, store_role, person)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))?
         .into_iter()
-        .filter(|account| account.status == "connected")
+        .filter(|account| account.status == "connected" && brands.contains(&account.brand_key))
         .map(|account| SocialAccountChoice {
             id: account.id,
             provider_account_id: account.provider_account_id,
@@ -379,6 +490,7 @@ pub async fn blog_catalog_page() -> Result<BlogCatalogPage, ServerFnError> {
     Ok(BlogCatalogPage {
         role,
         brands,
+        brand_labels,
         rows: posts
             .into_iter()
             .map(|post| BlogPostRow {
@@ -393,6 +505,7 @@ pub async fn blog_catalog_page() -> Result<BlogCatalogPage, ServerFnError> {
                 article_html: post
                     .body_markdown
                     .as_deref()
+                    .or(matches!(scope, CatalogScope::Post(_)).then_some(post.body_html.as_str()))
                     .map(views::markdown::render_post),
                 video_url: post
                     .video_asset
@@ -441,6 +554,7 @@ pub async fn blog_catalog_page() -> Result<BlogCatalogPage, ServerFnError> {
         error: query.error,
         uploaded_video,
         brand_filter,
+        post_copy,
         tokens_href: crate::app_chrome::app_tokens_href_from_context().await,
         firm_name: crate::app_chrome::firm_name_from_context().await,
         calendar,
@@ -463,6 +577,7 @@ pub struct ScheduleEntry {
     pub when: String,
     pub brand: String,
     pub title: String,
+    pub post_id: String,
     /// What is happening or happened: `Scheduled`, `Published on the site`,
     /// `Sent to Facebook`, and so on.
     pub what: String,
@@ -498,6 +613,7 @@ fn schedule_entries(
             when: when.to_string(),
             brand: row.brand.clone(),
             title: row.title.clone(),
+            post_id: row.id.clone(),
             what,
             link,
         };
@@ -544,6 +660,7 @@ fn schedule_entries(
 }
 
 fn schedule_table(
+    page: &BlogCatalogPage,
     label: &'static str,
     entries: Vec<ScheduleEntry>,
     empty: &'static str,
@@ -562,7 +679,7 @@ fn schedule_table(
                             tr { key: "{index}", style: "cursor:default",
                                 td { style: "white-space:nowrap", time { datetime: "{entry.when}", "{when_label(&entry.when)}" } }
                                 td { class: "hide-sm", span { class: "tag grey", "{entry.brand}" } }
-                                td { b { style: "font-weight:500", "{entry.title}" } }
+                                td { a { class: "link", href: "{post_show_href(page, &entry.post_id)}", "{entry.title}" } }
                                 td { class: "small", "{entry.what}"
                                     if let Some(link) = entry.link.as_ref() { " · " a { class: "link", href: "{link}", "Open post" } }
                                 }
@@ -602,9 +719,9 @@ fn schedule_tables(page: &BlogCatalogPage) -> Element {
     let (upcoming, sent, attention) = schedule_entries(page);
     rsx! {
         div { class: "stack",
-            {schedule_table("Going out", upcoming, "Nothing is scheduled.")}
-            {schedule_table("Needs attention", attention, "No deliveries need attention.")}
-            {schedule_table("Went out", sent, "Nothing has gone out yet.")}
+            {schedule_table(page, "Going out", upcoming, "Nothing is scheduled.")}
+            {schedule_table(page, "Needs attention", attention, "No deliveries need attention.")}
+            {schedule_table(page, "Went out", sent, "Nothing has gone out yet.")}
         }
     }
 }
@@ -777,7 +894,7 @@ fn social_dashboard_body(page: &BlogCatalogPage) -> Element {
 
 #[component]
 pub fn SocialCalendar() -> Element {
-    let resource = use_server_future(blog_catalog_page)?;
+    let resource = use_server_future(social_calendar_page)?;
     let Some(Ok(page)) = &*resource.read() else {
         return rsx! { main { id: "social-calendar", p { "Loading publishing calendar…" } } };
     };
@@ -790,19 +907,14 @@ fn social_calendar_body(page: &BlogCatalogPage) -> Element {
         .iter()
         .filter(|row| row.status == "scheduled")
         .map(|row| {
-            let cancel_action = format!("/app/social/calendar/{}/cancel", row.id);
-            let cancel_token = page.csrf_token.clone();
-            let title = row.title.clone();
-            let brand = row.brand.clone();
-            let publish_at = row.publish_at.clone();
             rsx! {
-                div { id: "scheduled-post-{row.id}", class: "card ct-card", key: "{row.id}",
+                div { class: "card ct-card", key: "{row.id}",
                     div { class: "card-head",
-                        div { class: "ct-card__title", h2 { "{title}" } span { class: "sub", "{brand} · Scheduled: {publish_at}" } }
-                        form { method: "post", action: "{cancel_action}", "aria-label": "Cancel {title} schedule",
-                            input { r#type: "hidden", name: "_csrf", value: "{cancel_token}" }
-                            button { class: "btn sm", r#type: "submit", "Cancel schedule" }
+                        div { class: "ct-card__title",
+                            h2 { a { class: "link", href: "{post_show_href(page, &row.id)}", "{row.title}" } }
+                            span { class: "sub", "{row.brand} · Scheduled: {row.publish_at}" }
                         }
+                        {cancel_schedule_form(page, row)}
                     }
                     div { class: "card-body ct-card__body",
                         {article_preview(row)}
@@ -822,7 +934,7 @@ fn social_calendar_body(page: &BlogCatalogPage) -> Element {
                         p { "When Brand content goes out and when it went out. Cancel holds a scheduled Post before it is sent." } }
                     div { class: "actions", a { class: "btn primary", href: "{new_post_href(page, SOCIAL_CALENDAR_PATH)}", {crate::redesign::ic("plus")} "New post" } }
                 }
-                {brand_switch(page, SOCIAL_CALENDAR_PATH)}
+                {calendar_brand_filter(page)}
                 if let Some(error) = page.error.as_ref() { div { class: "callout warn", role: "alert", style: "margin-bottom:12px", "{error}" } }
                 {month_grid(page, SOCIAL_CALENDAR_PATH)}
                 {schedule_section(page)}
@@ -837,6 +949,48 @@ fn social_calendar_body(page: &BlogCatalogPage) -> Element {
             }
         },
     )
+}
+
+fn cancel_schedule_form(page: &BlogCatalogPage, row: &BlogPostRow) -> Element {
+    rsx! {
+        form { method: "post", action: "{SOCIAL_CALENDAR_PATH}/{row.id}/cancel", "aria-label": "Cancel {row.title} schedule",
+            input { r#type: "hidden", name: "_csrf", value: "{page.csrf_token}" }
+            button { class: "btn sm", r#type: "submit", "Cancel schedule" }
+        }
+    }
+}
+
+fn calendar_brand_filter(page: &BlogCatalogPage) -> Element {
+    if page.brands.is_empty() {
+        return rsx! { p { class: "muted", "No Brands are available for this calendar." } };
+    }
+    rsx! {
+        form { method: "get", action: SOCIAL_CALENDAR_PATH, class: "filters",
+            input { r#type: "hidden", name: "month", value: "{page.calendar.month}" }
+            label { r#for: "publishing-calendar-brand", "Brand" }
+            select { id: "publishing-calendar-brand", class: "field nav-select", name: "brand_key",
+                if page.brands.len() > 1 {
+                    option { value: "", selected: page.brand_filter.is_none(), "All Brands" }
+                }
+                for brand in &page.brands {
+                    option { value: "{brand}", selected: page.brand_filter.as_ref() == Some(brand),
+                        {page.brand_labels.get(brand).unwrap_or(brand).as_str()}
+                    }
+                }
+            }
+            if page.brands.len() > 1 {
+                button { class: "btn sm", r#type: "submit", "Apply" }
+            }
+            span { class: "grow" }
+            {reconciler_note()}
+        }
+    }
+}
+
+fn reconciler_note() -> Element {
+    rsx! {
+        span { class: "small muted", {crate::redesign::ic("sync")} " The social-publish reconciler checks every 15 minutes that scheduled posts went out." }
+    }
 }
 
 /// The prototype's channel switch, here by Brand: All, then each Brand the viewer manages.
@@ -860,7 +1014,7 @@ fn brand_switch(page: &BlogCatalogPage, base: &str) -> Element {
                 }
             }
             span { class: "grow" }
-            span { class: "small muted", {crate::redesign::ic("sync")} " The social-publish reconciler checks every 15 minutes that scheduled posts went out." }
+            {reconciler_note()}
         }
     }
 }
@@ -1012,23 +1166,10 @@ fn brand_blog_catalog_body(page: &BlogCatalogPage) -> Element {
                                     div { class: "end", span { class: status_tag(&row.status), "{status_label(&row.status)}" } }
                                 }
                                 div { class: "ct-post__body",
-                                    p { class: "small muted", "Slug: {row.slug}. Publish: {row.publish_at}." }
                                     {article_preview(row)}
-                                    {media_and_eligibility(row)}
-                                    {social_links_list(row)}
-                                    for (label, caption) in row.captions() {
-                                        if let Some(caption) = caption { p { class: "small", b { "{label}: " } "{caption}" } }
-                                    }
-                                    p { class: "small", "TikTok model-use disclosure: {disclosure_label(row.tiktok_ai_generated)}" }
-                                    for publication in page.publications.iter().filter(|item| item.post_id == row.id) {
-                                        p { class: "small", "{provider_label(&publication.provider)}: {publication.state}. "
-                                            if let Some(link) = publication.permalink.as_ref() { a { class: "link", href: "{link}", "Open post" } }
-                                            if let Some(provider_id) = publication.provider_post_id.as_ref() { " · Provider ID: {provider_id}" }
-                                            if let Some(error) = publication.last_error.as_ref() { " · {error}" }
-                                        }
-                                    }
-                                    if row.status == "scheduled" {
-                                        a { class: "link small", href: "{SOCIAL_CALENDAR_PATH}?month={page.calendar.month}#scheduled-post-{row.id}", "Review or cancel the schedule" }
+                                    {post_details(page, row)}
+                                    a { class: "link small", href: "{post_show_href(page, &row.id)}",
+                                        if row.status == "scheduled" { "Review or cancel the schedule" } else { "View post" }
                                     }
                                 }
                             }
@@ -1090,15 +1231,89 @@ fn catalog_folds(page: &BlogCatalogPage) -> Element {
     }
 }
 
-/// Where a Post's chip on the month grid leads: its card on the calendar, where a scheduled Post can be cancelled.
-fn review_href(base: &str, month: &str, row: &BlogPostRow) -> String {
-    if base == SOCIAL_CALENDAR_PATH {
-        format!("#scheduled-post-{}", row.id)
-    } else {
-        format!(
-            "{SOCIAL_CALENDAR_PATH}?month={month}#scheduled-post-{}",
-            row.id
-        )
+fn post_show_href(page: &BlogCatalogPage, id: &str) -> String {
+    calendar_href(
+        page,
+        &format!("{APP_PATH}/{id}"),
+        &page.calendar.month,
+        None,
+    )
+}
+
+#[component]
+pub fn BlogPostShow() -> Element {
+    let resource = use_server_future(blog_post_show_page)?;
+    let data = resource.read();
+    match data.as_ref() {
+        Some(Ok(page)) => {
+            if let Some(row) = page.rows.first() {
+                blog_post_show_body(page, row)
+            } else {
+                rsx! { main { h1 { "Post not found" } a { href: SOCIAL_CALENDAR_PATH, "Back to calendar" } } }
+            }
+        }
+        Some(Err(_)) => rsx! { main { p { role: "alert", "The Post could not be loaded." } } },
+        None => rsx! { main { p { "Loading Post…" } } },
+    }
+}
+
+fn blog_post_show_body(page: &BlogCatalogPage, row: &BlogPostRow) -> Element {
+    let calendar = calendar_href(page, SOCIAL_CALENDAR_PATH, &page.calendar.month, None);
+    content_shell(
+        page,
+        "Posts",
+        &row.title,
+        rsx! {
+            div { id: "blog-post-show",
+                div { class: "page-head",
+                    div { h1 { "{row.title}" }
+                        p { "{row.brand} · {post_day(row)} · {post_providers(page, row)}" }
+                        span { class: status_tag(&row.status), "{status_label(&row.status)}" }
+                    }
+                    div { class: "actions",
+                        a { class: "btn", href: "{calendar}", "Back to calendar" }
+                        if let Some(href) = page.post_copy.as_ref().and_then(|copy| copy.website_href.as_ref()) {
+                            a { class: "btn", href: "{href}", "Open website post" }
+                        }
+                        if row.status == "scheduled" { {cancel_schedule_form(page, row)} }
+                    }
+                }
+                if let Some(copy) = page.post_copy.as_ref() {
+                    section { class: "card",
+                        div { class: "card-head", h2 { "Website post" } }
+                        div { class: "card-body",
+                            p { "{copy.description}" }
+                            if let Some(article) = row.article_html.as_ref() {
+                                article { class: "blog-post", style: "max-width:65ch", dangerous_inner_html: "{article}" }
+                            }
+                        }
+                    }
+                }
+                section { class: "card",
+                    div { class: "card-head", h2 { "Publishing details" } }
+                    div { class: "card-body", {post_details(page, row)} }
+                }
+            }
+        },
+    )
+}
+
+fn post_details(page: &BlogCatalogPage, row: &BlogPostRow) -> Element {
+    rsx! {
+        p { class: "small muted", "Slug: {row.slug}. Publish: {row.publish_at}." }
+        {media_and_eligibility(row)}
+        {social_links_list(row)}
+        for (label, caption) in row.captions() {
+            if let Some(caption) = caption { p { class: "small", b { "{label}: " } "{caption}" } }
+        }
+        p { class: "small", "TikTok model-use disclosure: {disclosure_label(row.tiktok_ai_generated)}" }
+        for publication in page.publications.iter().filter(|item| item.post_id == row.id) {
+            p { class: "small", "{provider_label(&publication.provider)}: {publication.state}. "
+                if let Some(link) = publication.permalink.as_ref() { a { class: "link", href: "{link}", "Open post" } }
+                if let Some(provider_id) = publication.provider_post_id.as_ref() { " · Provider ID: {provider_id}" }
+                if let Some(error) = publication.last_error.as_ref() { " · {error}" }
+            }
+        }
     }
 }
 
@@ -1192,7 +1407,7 @@ fn month_grid(page: &BlogCatalogPage, base: &str) -> Element {
                             a { class: "n", href: "{calendar_href(page, base, &calendar.month, Some(day))}", title: "Prepare a Post for {day} (UTC)",
                                 "{day.get(8..).unwrap_or(day).trim_start_matches('0')}" }
                             for row in page.rows.iter().filter(|row| post_utc_date(row).as_ref() == Some(day)) {
-                                a { class: "ev ct-blog", href: "{review_href(base, &calendar.month, row)}", title: "{chip_title(page, row)}", "{row.title}" }
+                                a { class: "ev ct-blog", href: "{post_show_href(page, &row.id)}", title: "{chip_title(page, row)}", "{row.title}" }
                             }
                         }
                     } else {
@@ -1253,6 +1468,7 @@ mod tests {
         BlogCatalogPage {
             role: ViewerRole::Owner,
             brands: vec!["neon".into(), "vesta".into()],
+            brand_labels: BTreeMap::new(),
             rows: vec![
                 BlogPostRow {
                     id: "post-1".into(),
@@ -1364,6 +1580,7 @@ mod tests {
                 orientation: "vertical".into(),
             }),
             brand_filter: Some("neon".into()),
+            post_copy: None,
             publication_suggestions: std::collections::BTreeMap::new(),
             tokens_href: "/assets/brand.css".into(),
             firm_name: "Neon Law".into(),
@@ -1592,8 +1809,9 @@ mod tests {
         assert!(!html.contains("Markdown source"), "{html}");
         assert!(html.contains("name=\"_csrf\""), "{html}");
         assert!(html.contains("All Brands"), "{html}");
-        assert!(html.contains("brand_key=neon"), "{html}");
-        assert!(html.contains("brand_key=vesta"), "{html}");
+        assert!(html.contains(r#"name="brand_key""#), "{html}");
+        assert!(html.contains(r#"value="neon" selected"#), "{html}");
+        assert!(html.contains(r#"value="vesta""#), "{html}");
         assert!(html.contains(r#"href="/app/social""#), "{html}");
         for field in [
             "facebook_caption",
@@ -1640,6 +1858,59 @@ mod tests {
     }
 
     #[test]
+    fn production_calendar_offers_only_the_authorized_guieb_shook_brand() {
+        let mut page = page();
+        page.brands.push("firm-site".into());
+        page.brand_labels
+            .insert("firm-site".into(), "Guieb & Shook P.C.".into());
+        scope_calendar_brands(&mut page.brands, Some("firm-site"));
+        page.brand_filter = page.brands.first().cloned();
+        let html = dioxus_ssr::render_element(calendar_brand_filter(&page));
+        assert!(html.contains("Shook P.C."), "{html}");
+        assert!(html.contains(r#"value="firm-site" selected"#));
+        assert!(!html.contains("All Brands"));
+        assert!(!html.contains(r#"value="neon""#));
+        assert!(!html.contains(r#"value="vesta""#));
+
+        let mut unrelated_brands = vec!["neon".into()];
+        scope_calendar_brands(&mut unrelated_brands, None);
+        assert_eq!(unrelated_brands, ["neon"]);
+        scope_calendar_brands(&mut unrelated_brands, Some("firm-site"));
+        assert!(unrelated_brands.is_empty());
+    }
+
+    #[test]
+    fn scheduled_and_published_calendar_chips_open_the_post_show_view() {
+        let mut page = page();
+        page.rows[1].status = "published".into();
+        page.rows[1].publish_at = "2026-10-13T00:00:00Z".into();
+        let html = dioxus_ssr::render_element(month_grid(&page, SOCIAL_CALENDAR_PATH));
+        for id in ["post-1", "post-2"] {
+            let href = format!(r#"class="ev ct-blog" href="/app/admin/blog/{id}?month=2026-10"#);
+            assert!(html.contains(&href), "{html}");
+        }
+        page.rows[0].article_html = Some("<p>Rendered Post body</p>".into());
+        page.post_copy = Some(PostCopy {
+            description: "Synthetic Post description".into(),
+            website_href: None,
+        });
+        let html = dioxus_ssr::render_element(blog_post_show_body(&page, &page.rows[0]));
+        for text in [
+            "Synthetic Post description",
+            "<p>Rendered Post body</p>",
+            "A welcome post",
+            "Facebook copy",
+            "Back to calendar",
+            "Cancel schedule",
+        ] {
+            assert!(html.contains(text), "{html}");
+        }
+        let html = dioxus_ssr::render_element(blog_post_show_body(&page, &page.rows[1]));
+        assert!(html.contains("Published"));
+        assert!(!html.contains("Cancel schedule"));
+    }
+
+    #[test]
     fn the_schedule_precedes_the_detailed_cards_on_every_social_page() {
         let catalog = dioxus_ssr::render_element(brand_blog_catalog_body(&page()));
         assert!(
@@ -1668,14 +1939,13 @@ mod tests {
         let posts = html.find("ct-post").expect("post list");
         let table = html.find("schedule-table").expect("schedule table");
         assert!(calendar < posts && posts < table, "{html}");
-        // Month and day links stay on the catalog; review goes to the calendar.
+        // Month and day links stay on the catalog, and Post links open their detail page.
         assert!(html.contains("/app/admin/blog?month=2026-11"), "{html}");
         assert!(html.contains("day=2026-10-12#compose-post"), "{html}");
         assert!(
-            html.contains("/app/social/calendar?month=2026-10#scheduled-post-post-1"),
+            html.contains("/app/admin/blog/post-1?month=2026-10"),
             "{html}"
         );
-        assert!(!html.contains(r##"href="#scheduled-post-"##), "{html}");
     }
 
     #[test]

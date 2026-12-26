@@ -7339,6 +7339,76 @@ async fn admin_hub_links_to_social_and_calendar_without_owner_keys() {
 }
 
 #[tokio::test]
+async fn publishing_calendar_opens_a_post_and_preserves_its_month_and_brand() {
+    let Some(c) = new_client_or_skip().await else {
+        return;
+    };
+    login_as_owner(&c).await;
+    c.goto(&format!("{}/app/social/calendar?month=2026-06", base_url()))
+        .await
+        .unwrap();
+    let brand = "#publishing-calendar-brand";
+    let filter = c.find(Locator::Css(brand)).await.unwrap();
+    filter.select_by_value("neon").await.unwrap();
+    c.find(Locator::Css(
+        "form[action='/app/social/calendar'] button[type='submit']",
+    ))
+    .await
+    .unwrap()
+    .click()
+    .await
+    .unwrap();
+    let post = c
+        .wait()
+        .for_element(Locator::XPath(
+            "//a[contains(@class, 'ct-blog') and text()='Thanks, Apple']",
+        ))
+        .await
+        .unwrap();
+    post.click().await.unwrap();
+    assert_eq!(
+        c.find(Locator::Css("#blog-post-show h1"))
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        "Thanks, Apple"
+    );
+    c.find(Locator::LinkText("Back to calendar"))
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    assert_eq!(
+        c.find(Locator::Css(brand))
+            .await
+            .unwrap()
+            .prop("value")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("neon")
+    );
+    assert!(c
+        .current_url()
+        .await
+        .unwrap()
+        .query_pairs()
+        .any(|(name, value)| { name == "month" && value == "2026-06" }));
+    assert_eq!(
+        fetch_status(
+            &c,
+            &format!("{}/app/admin/blog/{}", base_url(), uuid::Uuid::nil())
+        )
+        .await,
+        404
+    );
+    c.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn brand_publication_defaults_prefill_the_post_composer() {
     async fn read(c: &Client, selector: &str) -> String {
         c.find(Locator::Css(selector))
