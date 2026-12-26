@@ -452,7 +452,7 @@ async fn reconcile_unbound(
             let contact_id = if dry_run {
                 None
             } else {
-                let created = book.create_contact(&contact.name, &contact.emails).await?;
+                let created = create_or_recover(book, &contact, remote_list).await?;
                 touch_link(
                     pg,
                     firm_id,
@@ -500,6 +500,29 @@ async fn reconcile_unbound(
         }
     }
     Ok(())
+}
+
+/// Create a contact, or find it again when `DocuSign` created it but its reply was lost.
+async fn create_or_recover(
+    book: &dyn DocuSignAddressBook,
+    contact: &DesiredDocuSignContact,
+    listed_before: &[DocuSignContact],
+) -> Result<DocuSignContact, DocuSignContactsError> {
+    let error = match book.create_contact(&contact.name, &contact.emails).await {
+        Ok(created) => return Ok(created),
+        Err(error) => error,
+    };
+    let listed = book.list_contacts().await.unwrap_or_default();
+    let mut added = listed.into_iter().filter(|remote| {
+        matches_desired(remote, contact)
+            && !listed_before
+                .iter()
+                .any(|before| before.contact_id == remote.contact_id)
+    });
+    match (added.next(), added.next()) {
+        (Some(created), None) => Ok(created),
+        _ => Err(error),
+    }
 }
 
 async fn touch_link(

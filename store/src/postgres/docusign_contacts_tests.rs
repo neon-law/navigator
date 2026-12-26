@@ -309,6 +309,7 @@ async fn reports_existing_and_ambiguous_remote_matches_and_isolates_firms() {
 struct FailOnSecondCreate {
     inner: FakeDocuSignAddressBook,
     creates: std::sync::atomic::AtomicUsize,
+    loses_reply: bool,
 }
 
 #[async_trait::async_trait]
@@ -329,6 +330,9 @@ impl docusign_contacts::DocuSignAddressBook for FailOnSecondCreate {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
             + 1;
         if n == 2 {
+            if self.loses_reply {
+                self.inner.create_contact(name, emails).await?;
+            }
             return Err(docusign_contacts::DocuSignContactsError::Provider(
                 "injected second create failure".into(),
             ));
@@ -379,6 +383,7 @@ async fn partial_failure_persists_earlier_links_so_retry_finishes_cleanly() {
     let book = FailOnSecondCreate {
         inner: FakeDocuSignAddressBook::default(),
         creates: std::sync::atomic::AtomicUsize::new(0),
+        loses_reply: false,
     };
     let err = docusign_contacts::sync_firm_contacts(&pg, firm, "acct-partial", &book, false)
         .await
@@ -404,6 +409,43 @@ async fn partial_failure_persists_earlier_links_so_retry_finishes_cleanly() {
     assert_eq!(retry.created, 1);
     assert_eq!(retry.needs_review, 0);
     assert_eq!(book.inner.snapshot().len(), 2);
+}
+
+#[tokio::test]
+async fn a_contact_whose_create_reply_was_lost_is_linked_and_later_removed() {
+    let (options, database) = fresh_schema().await;
+    let pg = connect(&options, &database).await;
+    let (firm, entity, jurisdiction) = seed_firm(&pg, "lost").await;
+    let project = open_project(&pg, firm, entity, jurisdiction, "lost", "lost-open").await;
+    for (name, email) in [
+        ("First Signer", "first@example.test"),
+        ("Second Signer", "second@example.test"),
+    ] {
+        let person = seed_person_with_alias(&pg, name, email, &format!("alias-{email}")).await;
+        participation::add_on(&pg, project, person).await.unwrap();
+    }
+    let book = FailOnSecondCreate {
+        inner: FakeDocuSignAddressBook::default(),
+        creates: std::sync::atomic::AtomicUsize::new(0),
+        loses_reply: true,
+    };
+
+    let synced = docusign_contacts::sync_firm_contacts(&pg, firm, "acct-lost", &book, false)
+        .await
+        .unwrap();
+    assert_eq!(synced.created, 2);
+    assert_eq!(book.inner.snapshot().len(), 2);
+
+    sqlx::query("UPDATE project SET status = 'closed' WHERE id = $1")
+        .bind(project)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    let closed = docusign_contacts::sync_firm_contacts(&pg, firm, "acct-lost", &book, false)
+        .await
+        .unwrap();
+    assert_eq!(closed.removed, 2);
+    assert!(book.inner.snapshot().is_empty());
 }
 
 #[tokio::test]
