@@ -430,16 +430,41 @@ impl Filter {
     }
 }
 
+/// The calendars sync hourly, so one this old has missed a run.
+pub const CALENDAR_STALE_AFTER: chrono::TimeDelta = chrono::TimeDelta::hours(2);
+
+/// Where the Court Dates page asks for a calendar sync now.
+pub const SYNC_PATH: &str = "/app/lawyer/hearings/sync";
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Board {
     pub filter: Filter,
     pub rows: Vec<Row>,
+    /// Matters whose calendar has no sync within [`CALENDAR_STALE_AFTER`].
     pub unreadable_calendars: Vec<String>,
+    /// When the calendars shown were last read from Google: the oldest of the current ones, or the newest when none is.
+    #[serde(default)]
+    pub calendars_synced_at: Option<DateTime<Utc>>,
     /// The lawyers and states among these dates before the other filters, for the filters to offer.
     #[serde(default)]
     pub lawyers: Vec<(Uuid, String)>,
     #[serde(default)]
     pub states: Vec<String>,
+}
+
+impl Board {
+    /// The "last synced at" time, on the Firm's Pacific clock.
+    #[must_use]
+    pub fn synced_label(&self) -> String {
+        self.calendars_synced_at.map_or_else(
+            || "not synced yet".into(),
+            |at| {
+                at.with_timezone(&chrono_tz::America::Los_Angeles)
+                    .format("%-I:%M %p PT, %b %-d, %Y")
+                    .to_string()
+            },
+        )
+    }
 }
 
 fn appearance_lawyer(row: &Row) -> Option<Uuid> {

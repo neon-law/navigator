@@ -159,27 +159,24 @@ pub(super) async fn seed_hearing_board_conflicts(
     store::projects::set_calendar_id(&db, project.id, &target.id)
         .await
         .unwrap();
-    let start = "2030-07-16T15:00:00-04:00".parse().unwrap();
-    calendar
-        .insert_event(
-            &target.id,
-            &cloud::calendar::CalendarEvent {
-                summary: "Calendar-only hearing".into(),
-                description: None,
-                location: None,
-                color_id: None,
-                start,
-                timing: cloud::calendar::EventTiming::BusyUntil(
-                    start + chrono::TimeDelta::minutes(30),
-                ),
-                sequence: 0,
-                cancelled: false,
-                reminder_minutes: Vec::new(),
-                private_properties: std::collections::BTreeMap::new(),
-            },
-        )
-        .await
-        .unwrap();
+    store::project_calendar_snapshot::save(
+        pg,
+        &store::project_calendar_snapshot::Target {
+            project_id: project.id,
+            code: project.code.clone(),
+            calendar_id: target.id,
+        },
+        &[store::project_calendar_snapshot::Event {
+            event_id: "synthetic-event".into(),
+            ical_uid: None,
+            title: "Calendar-only hearing".into(),
+            starts_at: "2030-07-16T15:00:00-04:00".parse().unwrap(),
+            duration_minutes: Some(30),
+            deadline_id: None,
+        }],
+    )
+    .await
+    .unwrap();
     let draft = json!({
         "request_id":Uuid::new_v4(),
         "draft":{"kind":"signed_order","title":"Synthetic Pacific hearing",

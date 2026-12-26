@@ -111,6 +111,7 @@ pub(crate) async fn run(args: CoverageArgs, host: Option<&str>) -> anyhow::Resul
             ]);
         }
         println!("{table}");
+        println!("Google Calendar last synced at: {}", board.synced_label());
         if !board.unreadable_calendars.is_empty() {
             eprintln!(
                 "Unreadable Project Calendars: {}",

@@ -51,6 +51,7 @@ mcp.workspace = true
 parquet.workspace = true
 p256.workspace = true
 pdf.workspace = true
+percent-encoding.workspace = true
 pulldown-cmark.workspace = true
 rand.workspace = true
 repos.workspace = true

@@ -3347,7 +3347,8 @@ fn canonical_document(base: &str) -> Value {
                 "properties": {
                   "filter": { "type": "object" },
                   "rows": { "type": "array", "items": { "type": "object", "required": ["project", "title", "starts_at", "mode", "coverage_status", "flags"] } },
-                  "unreadable_calendars": { "type": "array", "items": { "type": "string" } },
+                  "unreadable_calendars": { "type": "array", "description": "Projects whose Calendar has not synced in the last two hours", "items": { "type": "string" } },
+                  "calendars_synced_at": { "type": ["string", "null"], "format": "date-time", "description": "When the Calendars shown were last read from Google" },
                   "lawyers": { "type": "array", "description": "Id and name of each lawyer on these dates before the other filters", "items": { "type": "array", "items": { "type": "string" } } },
                   "states": { "type": "array", "items": { "type": "string" } }
                 }

@@ -295,6 +295,7 @@ pub const POSTGRES_TABLES: &[&str] = &[
     "project_deadline_reminders",
     "project_task_calendar_opt_out",
     "project_calendar_event_link",
+    "project_calendar_snapshot",
     "project_task_reminders",
 ];
 

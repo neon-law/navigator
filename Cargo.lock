@@ -9367,6 +9367,7 @@ dependencies = [
  "p256",
  "parquet 60.2.0",
  "pdf",
+ "percent-encoding",
  "project-scaffold",
  "pulldown-cmark",
  "rand 0.10.5",

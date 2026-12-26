@@ -6,9 +6,10 @@ use axum::extract::{Query, State};
 use axum::Json;
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use chrono_tz::Tz;
-use model::hearing_coverage::{self, Board, Filter, Mode, Row};
+use model::hearing_coverage::{self, Board, Filter, Mode, Row, CALENDAR_STALE_AFTER};
 use store::assets::Asset;
 use store::calendar_links::LinkedItem;
+use store::project_calendar_snapshot::Event;
 use store::project_deadlines::{BatchFilter, Deadline};
 use store::projects::Project;
 use uuid::Uuid;
@@ -36,7 +37,7 @@ pub(crate) async fn get(
     ))
 }
 
-fn db_error(error: impl std::fmt::Display) -> ApiError {
+pub(crate) fn db_error(error: impl std::fmt::Display) -> ApiError {
     ApiError::Db(error.to_string())
 }
 
@@ -104,7 +105,33 @@ pub(crate) async fn load(
 
     let mut rows = Vec::new();
     let mut unreadable_calendars = Vec::new();
+    let mut snapshots = store::project_calendar_snapshot::for_projects(&pg, &project_ids)
+        .await
+        .map_err(db_error)?;
+    let current = |synced_at: &DateTime<Utc>| now - *synced_at < CALENDAR_STALE_AFTER;
+    let synced = || snapshots.values().map(|snapshot| snapshot.synced_at);
+    let calendars_synced_at = synced().filter(current).min().or_else(|| synced().max());
     for project in &projects {
+        let snapshot = snapshots.remove(&project.id);
+        if project.calendar_id.is_some()
+            && !snapshot
+                .as_ref()
+                .is_some_and(|snapshot| current(&snapshot.synced_at))
+        {
+            unreadable_calendars.push(project.code.clone());
+        }
+        let events: Vec<_> = snapshot
+            .into_iter()
+            .flat_map(|snapshot| snapshot.events)
+            .filter(|event| (from..through).contains(&event.starts_at.to_utc()))
+            .collect();
+        // Most matters have no court date in the window, and need no further reads.
+        if events.is_empty()
+            && !deadlines.iter().any(|row| row.project_id == project.id)
+            && !proposals.iter().any(|row| row.project_id == project.id)
+        {
+            continue;
+        }
         let zone = store::projects::calendar_timezone(db, project)
             .await
             .map_err(db_error)?;
@@ -190,47 +217,34 @@ pub(crate) async fn load(
                 });
             }
         }
-        if let Some(calendar_id) = project.calendar_id.as_deref() {
-            match crate::attorney_calendars_api::project_events(
-                state,
-                project,
-                from.fixed_offset(),
-                through.fixed_offset(),
-            )
-            .await
-            {
-                Ok(Ok(events)) => {
-                    let links: HashMap<_, _> =
-                        store::calendar_links::for_calendar(&pg, calendar_id, true)
-                            .await
-                            .map_err(db_error)?
-                            .into_iter()
-                            .map(|link| (link.event_id, link.item))
-                            .collect();
-                    for event in events {
-                        let mirror_id = event
-                            .private_property(store::deadline_calendar::DEADLINE_ID_KEY)
-                            .and_then(|id| id.parse::<Uuid>().ok());
-                        let linked_id = match links.get(&event.id) {
-                            Some(LinkedItem::Deadline(id)) => Some(*id),
-                            _ => mirror_id,
-                        };
-                        if let Some(id) = linked_id {
-                            if store::project_deadlines::find(db, project.id, id)
-                                .await
-                                .map_err(db_error)?
-                                .is_some()
-                            {
-                                continue;
-                            }
-                        }
-                        if let Some(row) = calendar_row(project, &event, zone) {
-                            let uid = event.ical_uid.as_deref();
-                            add_calendar_row(&mut rows, &mut proposed_invites, uid, row);
-                        }
+        if let Some(calendar_id) = project
+            .calendar_id
+            .as_deref()
+            .filter(|_| !events.is_empty())
+        {
+            let links: HashMap<_, _> = store::calendar_links::for_calendar(&pg, calendar_id, true)
+                .await
+                .map_err(db_error)?
+                .into_iter()
+                .map(|link| (link.event_id, link.item))
+                .collect();
+            for event in events {
+                let linked_id = match links.get(&event.event_id) {
+                    Some(LinkedItem::Deadline(id)) => Some(*id),
+                    _ => event.deadline_id,
+                };
+                if let Some(id) = linked_id {
+                    if store::project_deadlines::find(db, project.id, id)
+                        .await
+                        .map_err(db_error)?
+                        .is_some()
+                    {
+                        continue;
                     }
                 }
-                Ok(Err(_)) | Err(_) => unreadable_calendars.push(project.code.clone()),
+                let row = calendar_row(project, &event, zone);
+                let uid = event.ical_uid.as_deref();
+                add_calendar_row(&mut rows, &mut proposed_invites, uid, row);
             }
         }
         for row in rows
@@ -287,6 +301,7 @@ pub(crate) async fn load(
         filter,
         rows,
         unreadable_calendars,
+        calendars_synced_at,
         lawyers,
         states: states.into_iter().collect(),
     })
@@ -350,7 +365,19 @@ fn proposed_row(
     proposed.get_mut(uid?)?.remove(&starts_at).flatten()
 }
 
-fn calendar_row(project: &Project, event: &cloud::ProjectCalendarEvent, zone: Tz) -> Option<Row> {
+fn calendar_row(project: &Project, event: &Event, zone: Tz) -> Row {
+    Row {
+        project: project.code.clone(),
+        title: event.title.clone(),
+        starts_at: event.starts_at.with_timezone(&zone).fixed_offset(),
+        zone: Some(zone.to_string()),
+        duration_minutes: event.duration_minutes,
+        ..Row::default()
+    }
+}
+
+/// The court date a calendar event names, without a private event's own title.
+pub(crate) fn court_event(event: &cloud::ProjectCalendarEvent) -> Option<Event> {
     let hidden = matches!(
         event.visibility.as_deref(),
         Some("private" | "confidential")
@@ -359,23 +386,25 @@ fn calendar_row(project: &Project, event: &cloud::ProjectCalendarEvent, zone: Tz
     if !is_court_event(title) {
         return None;
     }
-    let start = DateTime::parse_from_rfc3339(event.start.date_time.as_deref()?).ok()?;
+    let starts_at = DateTime::parse_from_rfc3339(event.start.date_time.as_deref()?).ok()?;
     let end = event
         .end
         .date_time
         .as_deref()
         .and_then(|value| DateTime::parse_from_rfc3339(value).ok());
-    Some(Row {
-        project: project.code.clone(),
+    Some(Event {
+        event_id: event.id.clone(),
+        ical_uid: event.ical_uid.clone(),
         title: if hidden {
             "Private calendar event".into()
         } else {
             title.to_owned()
         },
-        starts_at: start.with_timezone(&zone).fixed_offset(),
-        zone: Some(zone.to_string()),
-        duration_minutes: end.and_then(|end| u32::try_from((end - start).num_minutes()).ok()),
-        ..Row::default()
+        starts_at,
+        duration_minutes: end.and_then(|end| u32::try_from((end - starts_at).num_minutes()).ok()),
+        deadline_id: event
+            .private_property(store::deadline_calendar::DEADLINE_ID_KEY)
+            .and_then(|id| id.parse().ok()),
     })
 }
 
@@ -1106,12 +1135,8 @@ mod tests {
     fn a_calendar_event_marks_the_proposal_made_from_its_invitation() {
         let zone = chrono_tz::America::Los_Angeles;
         let row = || {
-            calendar_row(
-                &synthetic_project(),
-                &synthetic_event("Hearing", None),
-                zone,
-            )
-            .unwrap()
+            let event = court_event(&synthetic_event("Hearing", None)).unwrap();
+            calendar_row(&synthetic_project(), &event, zone)
         };
         let mut rows = vec![Row::default()];
         let uid = "sample@example.test";
@@ -1147,18 +1172,14 @@ mod tests {
     fn a_private_court_event_is_titled_without_its_summary() {
         let project = synthetic_project();
         let zone = chrono_tz::America::Los_Angeles;
-        let private = calendar_row(
-            &project,
-            &synthetic_event("Sealed hearing", Some("private")),
-            zone,
-        )
-        .unwrap();
+        let private = court_event(&synthetic_event("Sealed hearing", Some("private"))).unwrap();
+        let private = calendar_row(&project, &private, zone);
         assert_eq!(private.title, "Private calendar event");
         assert_eq!(private.duration_minutes, Some(45));
         assert_eq!(private.project, "synthetic-matter");
-        let open = calendar_row(&project, &synthetic_event("Jury trial", None), zone).unwrap();
+        let open = court_event(&synthetic_event("Jury trial", None)).unwrap();
         assert_eq!(open.title, "Jury trial");
-        assert!(calendar_row(&project, &synthetic_event("Client lunch", None), zone).is_none());
+        assert!(court_event(&synthetic_event("Client lunch", None)).is_none());
         assert!(matches!(db_error("synthetic"), ApiError::Db(message) if message == "synthetic"));
     }
 
@@ -1387,6 +1408,19 @@ mod tests {
                 show(&self.state, self.viewer(person, role), id)
                     .await
                     .unwrap()
+            }
+
+            async fn sync_calendars(&self) {
+                let firm = self.project.firm_id.unwrap();
+                let report = crate::calendar_snapshot::sync(
+                    &self.state.application_store,
+                    self.state.integration_providers.as_ref(),
+                    firm,
+                    Utc::now(),
+                )
+                .await
+                .unwrap();
+                assert_eq!(report.failed, 0);
             }
 
             async fn board(&self, person: Uuid, role: Role, filter: Filter) -> Board {
@@ -1895,6 +1929,68 @@ mod tests {
             .await;
         }
 
+        /// One calendar client serves the whole Firm, and the board says when it last ran.
+        #[tokio::test]
+        async fn one_sync_reads_every_matter_calendar_and_dates_the_board() {
+            use cloud::calendar::CalendarService;
+
+            store::test_support::with_postgres(async {
+                let mut s = scene().await;
+                let integrations =
+                    std::sync::Arc::new(crate::integrations::FakeIntegrations::new());
+                let app = crate::test_support::app_state(s.state.application_store.clone()).await;
+                s.state = with_providers(app, Some(integrations.clone()));
+                let db = &s.state.application_store;
+                let mut projects = vec![s.project.clone()];
+                for name in ["Second matter", "Third matter"] {
+                    let project =
+                        store::test_support::seed_project_on_firm(db, s.project.firm_id, name)
+                            .await;
+                    store::participation::add_participant(
+                        db,
+                        &store::participation::AddParticipantCommand {
+                            project_id: project.id,
+                            person_id: s.lawyer,
+                            dri: store::participation::DriRequest::Unchanged,
+                            actor: store::participation::DriActor::System,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    projects.push(project);
+                }
+                for project in &projects {
+                    let calendar = integrations
+                        .calendar
+                        .create_calendar(&project.code, "America/Los_Angeles")
+                        .await
+                        .unwrap();
+                    store::projects::set_calendar_id(db, project.id, &calendar.id)
+                        .await
+                        .unwrap();
+                }
+                let before = s.board(s.lawyer, Role::Lawyer, Filter::default()).await;
+                assert_eq!(before.unreadable_calendars.len(), 3);
+                assert_eq!(before.calendars_synced_at, None);
+                s.sync_calendars().await;
+                let board = s.board(s.lawyer, Role::Lawyer, Filter::default()).await;
+                assert!(board.unreadable_calendars.is_empty());
+                assert!(board.calendars_synced_at.is_some());
+                assert_eq!(integrations.calendar_calls(), 1);
+
+                sqlx::query(
+                    "UPDATE project_calendar_snapshot SET synced_at = synced_at - interval '3 hours'",
+                )
+                .execute(s.pg.pool())
+                .await
+                .unwrap();
+                let stale = s.board(s.lawyer, Role::Lawyer, Filter::default()).await;
+                assert_eq!(stale.unreadable_calendars.len(), 3);
+                assert!(stale.calendars_synced_at < board.calendars_synced_at);
+            })
+            .await;
+        }
+
         fn console_page() -> rules::pages::PageEntry {
             let lens = |sections: &[&str]| sections.iter().map(|&name| name.to_owned()).collect();
             rules::pages::PageEntry {
@@ -1999,6 +2095,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
+                s.sync_calendars().await;
 
                 let board = s.board(s.lawyer, Role::Lawyer, Filter::default()).await;
                 assert!(board.unreadable_calendars.is_empty());

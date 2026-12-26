@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use store::project_calendar::ParticipantSync;
 use uuid::Uuid;
-use workflows::dbos_engine::project_calendar::{register, Source, SyncError};
+use workflows::dbos_engine::project_calendar::{
+    register, SnapshotReport, SnapshotSync, Source, SyncError,
+};
 use workflows::dbos_engine::{Executor, Schedules, Settings};
 use workflows::CapturingNotifier;
 
@@ -20,6 +22,18 @@ struct CalendarSource {
 
 #[async_trait::async_trait]
 impl Source for CalendarSource {
+    async fn firms(&self) -> Result<Vec<Uuid>, SyncError> {
+        Ok(Vec::new())
+    }
+
+    async fn snapshot(&self, _: Uuid) -> Result<SnapshotReport, SyncError> {
+        unreachable!("no Firm is listed")
+    }
+
+    fn snapshot_sync(&self) -> SnapshotSync {
+        SnapshotSync::default()
+    }
+
     async fn candidates(&self) -> Result<Vec<Uuid>, SyncError> {
         Ok(Vec::new())
     }
@@ -97,6 +111,18 @@ struct TwoProjects {
 
 #[async_trait::async_trait]
 impl Source for TwoProjects {
+    async fn firms(&self) -> Result<Vec<Uuid>, SyncError> {
+        Ok(Vec::new())
+    }
+
+    async fn snapshot(&self, _: Uuid) -> Result<SnapshotReport, SyncError> {
+        unreachable!("no Firm is listed")
+    }
+
+    fn snapshot_sync(&self) -> SnapshotSync {
+        SnapshotSync::default()
+    }
+
     async fn candidates(&self) -> Result<Vec<Uuid>, SyncError> {
         Ok(vec![self.denied, self.allowed])
     }

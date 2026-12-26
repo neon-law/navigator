@@ -796,6 +796,15 @@ async fn prepare_runtime(brand: &Site) -> anyhow::Result<HostRuntime> {
     Ok(rt)
 }
 
+/// The workflow or reader DBOS registered at launch, for the routes that use it.
+fn registered<T: Clone>(
+    cell: &std::sync::OnceLock<T>,
+    name: &'static str,
+) -> anyhow::Result<axum::Extension<T>> {
+    let value = cell.get().cloned();
+    value.map(axum::Extension).context(name)
+}
+
 async fn boot(brand: Site) -> anyhow::Result<()> {
     // Load `.env` / `.devx/env` before any env read; in cluster the
     // environment is injected and both calls are no-ops.
@@ -820,6 +829,11 @@ async fn boot(brand: Site) -> anyhow::Result<()> {
     let host_dioxus = (brand.public_dioxus)(&rt.state);
     let lookup = |key: &str| std::env::var(key).ok();
     let dbos_schedules = dbos_schedules(&rt, lookup).await?;
+    let snapshot_sync = dbos_schedules
+        .project_calendar
+        .as_ref()
+        .map(|source| source.snapshot_sync())
+        .unwrap_or_default();
     let sent_email_export = sent_email_export_source(lookup).await?;
     let application_store = rt.state.application_store.clone();
     let invoice_store = application_store.clone();
@@ -883,23 +897,13 @@ async fn boot(brand: Site) -> anyhow::Result<()> {
             .await
             .context("register docket service-list queue")?;
         let snapshot = crate::readiness::monitor(application_store, readiness);
-        let workflow = dispatch
-            .get()
-            .context("invoice dispatch was not registered")?;
-        let membership_history = calendar_membership
-            .get()
-            .context("Project Calendar membership history is unavailable")?;
         let router = router
             .layer(axum::Extension(snapshot))
-            .layer(axum::Extension(workflow.clone()))
-            .layer(axum::Extension(
-                proof_dispatch
-                    .get()
-                    .context("service proof dispatch was not registered")?
-                    .clone(),
-            ))
+            .layer(registered(&dispatch, "no invoice dispatch")?)
+            .layer(registered(&proof_dispatch, "no service proof dispatch")?)
             .layer(axum::Extension(docket_service.clone()))
-            .layer(axum::Extension(membership_history.clone()));
+            .layer(registered(&calendar_membership, "no membership history")?)
+            .layer(axum::Extension(snapshot_sync));
         serve_listeners(listeners, router, server_stop).await
     };
     let served = Box::pin(cohost::run(
@@ -1125,6 +1129,7 @@ async fn dbos_schedules(
                 application_store: rt.state.application_store.clone(),
                 providers: Arc::clone(&rt.state.integration_providers),
                 base_url: rt.state.canonical_host.host().map(str::to_owned),
+                snapshot_sync: dbos_engine::project_calendar::SnapshotSync::default(),
             }) as Arc<dyn dbos_engine::project_calendar::Source>
         }),
         stripe_invoice_reconciliation: stripe_invoices
