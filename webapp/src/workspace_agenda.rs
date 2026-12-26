@@ -419,6 +419,20 @@ async fn detailed_receipts(
 }
 
 #[cfg(feature = "server")]
+async fn active_matters(
+    projects: Vec<store::projects::Project>,
+) -> Result<Vec<(String, String)>, ServerFnError> {
+    let active = store::projects::active_project_ids(&projects)
+        .await
+        .map_err(crate::lawyer_project_detail::server_error)?;
+    Ok(projects
+        .into_iter()
+        .filter(|project| active.contains(&project.id))
+        .map(|project| (project.code, project.name))
+        .collect())
+}
+
+#[cfg(feature = "server")]
 async fn load_agenda_data() -> Result<Agenda, ServerFnError> {
     use crate::lawyer_project_detail::server_error;
     use dioxus_fullstack_core::FullstackContext;
@@ -432,9 +446,6 @@ async fn load_agenda_data() -> Result<Agenda, ServerFnError> {
         firm: selected,
         projects,
     } = project_scope(&db).await?;
-    let active = store::projects::active_project_ids(&projects)
-        .await
-        .map_err(server_error)?;
     let by_id: HashMap<_, _> = projects.iter().map(|p| (p.id, p)).collect();
     let ids: Vec<_> = projects.iter().map(|p| p.id).collect();
     let pg = store::postgres::PostgresDb::application()
@@ -513,11 +524,7 @@ async fn load_agenda_data() -> Result<Agenda, ServerFnError> {
             .collect(),
         shell_person: shell_person(&db, actor, role).await?,
         matter_rows: matter_rows(&pg, &projects).await?,
-        matters: projects
-            .into_iter()
-            .filter(|p| active.contains(&p.id))
-            .map(|p| (p.code, p.name))
-            .collect(),
+        matters: active_matters(projects).await?,
     })
 }
 

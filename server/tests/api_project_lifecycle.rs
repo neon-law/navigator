@@ -402,6 +402,11 @@ async fn closing_a_project_requires_confirmation_and_audits_open_work_once() {
 
     let fx = Fixture::new(None).await.unwrap();
     PostgresDb::with_test_db(fx.pg.clone(), async {
+        let status = || {
+            sqlx::query_scalar::<_, String>("SELECT status FROM project WHERE id=$1")
+                .bind(fx.project)
+                .fetch_one(fx.pg.pool())
+        };
         fx.participate().await;
         fx.activate_for_close().await;
         let db = store::test_support::uninitialized_store();
@@ -437,7 +442,7 @@ async fn closing_a_project_requires_confirmation_and_audits_open_work_once() {
         let refusal = fx.post(&path, fx.lawyer, request.clone()).await;
         assert_eq!(refusal.status(), StatusCode::CONFLICT);
         assert_eq!(json(refusal).await["error"], "close_work_unconfirmed");
-        assert_eq!(fx.status().await["status"], "active");
+        assert_eq!(status().await.unwrap(), "open");
         assert_eq!(
             tasks::find_by_id(&fx.pg, task.id).await.unwrap().state,
             TaskState::Todo
@@ -456,7 +461,7 @@ async fn closing_a_project_requires_confirmation_and_audits_open_work_once() {
         let failed = fx.post(&path, fx.lawyer, request.clone()).await;
         assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
         store::test_support::accept_writes(&fx.pg, "project_deadlines").await;
-        assert_eq!(fx.status().await["status"], "active");
+        assert_eq!(status().await.unwrap(), "open");
         assert_eq!(
             tasks::find_by_id(&fx.pg, task.id).await.unwrap().state,
             TaskState::Todo
