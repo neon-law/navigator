@@ -500,31 +500,6 @@ async fn a_group_relay_keeps_its_author_and_a_teammates_reply_is_outgoing() {
     with_required_postgres(async {
         let db = ApplicationStore::uninitialized();
         let (firm, actor) = seed_firm_with_new_brand(&db, "synthetic-group-relay").await;
-        let project = seed_project_on_firm(&db, Some(firm), "Synthetic Group Matter").await;
-        let client = persons::create(
-            &db,
-            &NewPerson::with_role(
-                "Synthetic Client",
-                "client@strict.example.test",
-                Role::Client,
-            ),
-        )
-        .await
-        .unwrap()
-        .id;
-        for person_id in [client, actor] {
-            store::participation::add_participant(
-                &db,
-                &store::participation::AddParticipantCommand {
-                    person_id,
-                    project_id: project.id,
-                    dri: store::participation::DriRequest::Unchanged,
-                    actor: store::participation::DriActor::System,
-                },
-            )
-            .await
-            .unwrap();
-        }
         let teammate = persons::find_by_id(&db, actor).await.unwrap().unwrap();
         let group = "desk@group.example.test";
         let route = "desk@receiver.example.test";
@@ -570,49 +545,24 @@ async fn a_group_relay_keeps_its_author_and_a_teammates_reply_is_outgoing() {
                 teammate.email
             )
         };
-        // Authenticated teammate mail joins the thread as outgoing and waits
-        // for review against its outside recipient. A replay adds nothing.
-        for _ in 0..2 {
-            assert_eq!(
-                send(reply("answer"), "{@example.com : pass}").await,
-                StatusCode::ACCEPTED
-            );
-        }
-        let review = store::inbox_triage::list_for_review(&db, actor)
-            .await
-            .unwrap();
-        assert_eq!(review.len(), 2);
+        // Authenticated teammate mail joins the thread as outgoing for review.
+        assert_eq!(
+            send(reply("answer"), "{@example.com : pass}").await,
+            StatusCode::ACCEPTED
+        );
+        assert_eq!(
+            store::inbox_triage::list_for_review(&db, actor)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
         let detail = inbox::intake_detail(&db, actor, conversation)
             .await
             .unwrap();
         assert_eq!(detail.messages.len(), 2);
         assert_eq!(detail.messages[1].direction, inbox::direction::OUTBOUND);
         assert_eq!(detail.messages[1].author_person_id, Some(actor));
-        let sent = review
-            .iter()
-            .find(|row| row.triage.message_id == detail.messages[1].id)
-            .unwrap();
-        assert_eq!(sent.triage.suggested_project_id, Some(project.id));
-
-        // The reviewer's approval files the sent copy once.
-        let approval = store::inbox_triage::filing_action_for_review(&db, actor, sent)
-            .await
-            .unwrap()
-            .expect("the relayed copy can be filed");
-        assert!(store::communications::for_project(&db, project.id)
-            .await
-            .unwrap()
-            .is_empty());
-        for _ in 0..2 {
-            store::inbox_triage::file_approved_message(&db, &approval)
-                .await
-                .unwrap();
-        }
-        let filed = store::communications::for_project(&db, project.id)
-            .await
-            .unwrap();
-        assert_eq!(filed.len(), 1);
-        assert_eq!(filed[0].channel, "email_outbound");
         // The inbound email keeps what it said about dates and cases; the
         // Firm's own reply is not read.
         let facts = detail.messages[0].correspondence_facts.as_ref().unwrap();
@@ -639,26 +589,93 @@ async fn a_group_relay_keeps_its_author_and_a_teammates_reply_is_outgoing() {
                 .len(),
             3
         );
+    })
+    .await;
+}
 
-        // Mail between teammates and the Group names no client to match.
-        let internal = format!(
-            "From: Synthetic Teammate <{}>\r\nTo: {group}\r\n\
-             Date: Thu, 01 Jan 2026 14:00:00 +0000\r\n\
-             Message-ID: <internal@example.com>\r\n\
-             Subject: Synthetic internal note\r\n\r\nSynthetic note.\r\n",
-            teammate.email
-        );
-        assert_eq!(
-            send(internal, "{@example.com : pass}").await,
-            StatusCode::ACCEPTED
-        );
-        assert_eq!(
-            store::inbox_triage::list_for_review(&db, actor)
+#[tokio::test]
+async fn a_teammates_relayed_copy_is_filed_to_the_recipients_project_once_approved() {
+    use store::participation::{AddParticipantCommand, DriActor, DriRequest};
+
+    with_required_postgres(async {
+        let db = ApplicationStore::uninitialized();
+        let (firm, actor) = seed_firm_with_new_brand(&db, "synthetic-relayed-copy").await;
+        let project = seed_project_on_firm(&db, Some(firm), "Synthetic Group Matter").await;
+        let client_email = "client@outside.example.test";
+        let client = persons::create(
+            &db,
+            &NewPerson::with_role("Synthetic Client", client_email, Role::Client),
+        )
+        .await
+        .unwrap()
+        .id;
+        for person_id in [client, actor] {
+            store::participation::add_participant(
+                &db,
+                &AddParticipantCommand {
+                    person_id,
+                    project_id: project.id,
+                    dri: DriRequest::Unchanged,
+                    actor: DriActor::System,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let teammate = persons::find_by_id(&db, actor).await.unwrap().unwrap();
+        let group = "desk@group.example.test";
+        let route = "desk@receiver.example.test";
+        let mailbox = inbox::mailboxes::create_shared_mailbox(actor, firm, group, route)
+            .await
+            .unwrap();
+        inbox::mailboxes::set_mailbox_grant(actor, mailbox.id, actor, None, true)
+            .await
+            .unwrap();
+        let mut state = portal::test_support::app_state(db.clone()).await;
+        state.inbound_email_secret = Some("synthetic-inbound".into());
+        let webhook = portal::router(state);
+
+        // A replayed copy adds nothing, and mail that reaches nobody outside
+        // the Firm names no client to match.
+        let to_client = format!("{client_email}, {group}");
+        for (id, to) in [
+            ("update", to_client.as_str()),
+            ("update", to_client.as_str()),
+            ("internal", group),
+        ] {
+            let raw = format!(
+                "From: Synthetic Teammate <{}>\r\nTo: {to}\r\n\
+                 Date: Thu, 01 Jan 2026 13:00:00 +0000\r\n\
+                 Message-ID: <{id}@example.com>\r\n\
+                 Subject: Synthetic update\r\n\r\nSynthetic update.\r\n",
+                teammate.email
+            );
+            let dkim = "{@example.com : pass}";
+            assert_eq!(
+                deliver(&webhook, "synthetic-inbound", route, &raw, dkim).await,
+                StatusCode::ACCEPTED
+            );
+        }
+        let review = store::inbox_triage::list_for_review(&db, actor)
+            .await
+            .unwrap();
+        assert_eq!(review.len(), 1);
+        assert_eq!(review[0].triage.suggested_project_id, Some(project.id));
+        let filed = || store::communications::for_project(&db, project.id);
+        assert!(filed().await.unwrap().is_empty());
+
+        let approval = store::inbox_triage::filing_action_for_review(&db, actor, &review[0])
+            .await
+            .unwrap()
+            .expect("the relayed copy can be filed");
+        for _ in 0..2 {
+            store::inbox_triage::file_approved_message(&db, &approval)
                 .await
-                .unwrap()
-                .len(),
-            3
-        );
+                .unwrap();
+        }
+        let filed = filed().await.unwrap();
+        assert_eq!(filed.len(), 1);
+        assert_eq!(filed[0].channel, "email_outbound");
     })
     .await;
 }
