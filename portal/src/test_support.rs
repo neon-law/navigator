@@ -91,6 +91,22 @@ pub async fn fs_storage() -> std::sync::Arc<dyn cloud::StorageService> {
     )
 }
 
+/// Send each request that names no host to Neon Law's, the Brand the fixture
+/// Projects wear. A client site lists only its own Brand's Projects.
+pub fn on_neon_host(router: axum::Router) -> axum::Router {
+    router.layer(axum::middleware::map_request(
+        |mut request: axum::extract::Request| async move {
+            request
+                .headers_mut()
+                .entry(axum::http::header::HOST)
+                .or_insert(axum::http::HeaderValue::from_static(
+                    model::brand_hosts::NEON.1,
+                ));
+            request
+        },
+    ))
+}
+
 /// The caller supplies **both** stores.
 ///
 /// The Surreal handle is an argument rather than something this builder

@@ -600,10 +600,10 @@ async fn formation_journey() {
         .unwrap();
     state.forms_registry =
         portal::test_support::stage_blank_forms(state.assets_storage.as_ref()).await;
-    let app = server::neon_router(
+    let app = portal::test_support::on_neon_host(server::neon_router(
         state.clone(),
         std::path::Path::new(portal::DEFAULT_PUBLIC_DIR),
-    );
+    ));
     let mut tokens = Vec::new();
     let mut cookies = Vec::new();
     let mut people = Vec::new();

@@ -3305,16 +3305,16 @@ struct CompiledBrand {
 /// Each row must exist before `seed_practice` attaches its Brand Key.
 const COMPILED_BRANDS: &[CompiledBrand] = &[
     CompiledBrand {
-        key: NAVIGATOR_BRAND,
-        website_url: "https://www.navigator.law",
-        name: "Navigator",
+        key: "neon",
+        website_url: "https://www.neonlaw.com",
+        name: "Neon Law",
         typeface: "gorp-serif",
         primary_hex: "#007c91",
     },
     CompiledBrand {
-        key: "neon",
-        website_url: "https://www.neonlaw.com",
-        name: "Neon Law",
+        key: NAVIGATOR_BRAND,
+        website_url: "https://www.navigator.law",
+        name: "Navigator",
         typeface: "gorp-serif",
         primary_hex: "#007c91",
     },

@@ -3422,7 +3422,13 @@ async fn inject_blog_post(
         .get::<views::brand::BrandKey>()
         .copied()
         .unwrap_or_default();
-    match store::posts::published_for_brand(&db, brand_key.as_str(), chrono::Utc::now()).await {
+    match store::posts::published_for_brand(
+        &db,
+        views::brand::BrandKey::content_key(brand_key.as_str()),
+        chrono::Utc::now(),
+    )
+    .await
+    {
         Ok(posts) => {
             let Some(post_id) = posts
                 .iter()
@@ -3462,7 +3468,13 @@ async fn inject_brand_blog_index(
         .get::<views::brand::BrandKey>()
         .copied()
         .unwrap_or_default();
-    match store::posts::published_for_brand(&db, brand_key.as_str(), chrono::Utc::now()).await {
+    match store::posts::published_for_brand(
+        &db,
+        views::brand::BrandKey::content_key(brand_key.as_str()),
+        chrono::Utc::now(),
+    )
+    .await
+    {
         Ok(posts) => {
             request
                 .extensions_mut()

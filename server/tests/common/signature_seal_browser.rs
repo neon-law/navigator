@@ -530,7 +530,12 @@ pages:
         .unwrap();
 
     let directory = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
     let mut state = portal::test_support::app_state(db.clone()).await;
+    // The fixture matter wears Neon Law, so this port serves Neon Law.
+    state.canonical_host = portal::CanonicalHost::new(None)
+        .with_local_ports([(port, views::brand::BrandKey::Neon)].into_iter().collect());
     state.storage = Arc::new(cloud::FsStorage::new(directory.path()).await.unwrap());
     let fixture = MatterFixture {
         db,
@@ -542,8 +547,7 @@ pages:
         client,
     };
     let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+    let origin = format!("http://localhost:{port}");
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     if let Some(browser) = features::webdriver::new_client_for_fixture_or_skip(&origin).await {
         let cleanup = browser.clone();

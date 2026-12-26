@@ -46,7 +46,10 @@ async fn build_app() -> (axum::Router, store::application_store::ApplicationStor
         ..portal::test_support::app_state(application_store.clone()).await
     };
     (
-        server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR)),
+        portal::test_support::on_neon_host(server::neon_router(
+            state,
+            std::path::Path::new(portal::DEFAULT_PUBLIC_DIR),
+        )),
         application_store,
     )
 }

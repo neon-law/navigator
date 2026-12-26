@@ -191,7 +191,10 @@ async fn check_review() {
     store::test_support::seed_notation_catalog(&db, &state.storage)
         .await
         .unwrap();
-    let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
+    let app = portal::test_support::on_neon_host(server::neon_router(
+        state,
+        std::path::Path::new(portal::DEFAULT_PUBLIC_DIR),
+    ));
     let queue = "/app/plan-intake";
     let accept = format!("{queue}/{staged_id}/accept");
     let resolve = format!("{queue}/{staged_id}/resolve-member");

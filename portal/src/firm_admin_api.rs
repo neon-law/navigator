@@ -620,7 +620,7 @@ mod tests {
             let other_firm: Uuid = sqlx::query_scalar(
                 "INSERT INTO firm (name, status, slug) VALUES ('Synthetic Other Firm','active','synthetic-mail-other') RETURNING id",
             ).fetch_one(db.pool()).await.unwrap();
-            let brand = views::brand::BrandKey::default();
+            let brand = views::brand::BrandKey::Neon;
             store::test_support::seed_project_brand(&db, firm, brand.as_str()).await;
             let actor = |name: &'static str, email: &'static str, role: &'static str| {
                 sqlx::query_scalar::<_, Uuid>("INSERT INTO person (name,email,role) VALUES ($1,$2,$3) RETURNING id")
@@ -637,7 +637,7 @@ mod tests {
             let mut state = crate::test_support::app_state(ApplicationStore::uninitialized()).await;
             state.policy = crate::policy::PolicyClient::embedded().unwrap();
             let sessions = state.sessions.clone();
-            let router = crate::router(state);
+            let router = crate::test_support::on_neon_host(crate::router(state));
             let write_path = format!("/app/api/firms/{firm}/mail-provider");
             let payload = serde_json::to_vec(&MailProvider::Outlook {
                 tenant_id: Uuid::from_u128(1), client_id: Uuid::from_u128(2),

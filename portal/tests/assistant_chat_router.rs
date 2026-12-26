@@ -1114,7 +1114,10 @@ async fn router(provider: Arc<dyn AgentRouter>) -> (Router, SessionStore) {
     let sessions = state.sessions.clone();
     // The page renders on Dioxus's own task, which reaches the fixture pool through the request.
     let pg = PostgresDb::application().await.unwrap();
-    (portal::router(state).layer(axum::Extension(pg)), sessions)
+    (
+        portal::test_support::on_neon_host(portal::router(state).layer(axum::Extension(pg))),
+        sessions,
+    )
 }
 
 async fn person(pg: &PostgresDb, role: Role) -> Uuid {

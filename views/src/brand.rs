@@ -1107,6 +1107,17 @@ impl BrandKey {
         matches!(self, Self::Navigator | Self::Neon)
     }
 
+    /// The key whose published Posts and testimonials this site shows. The two
+    /// Navigator site Brands share Neon Law's; Projects stay with their own.
+    #[must_use]
+    pub fn content_key(key: &str) -> &str {
+        if key == Self::Navigator.as_str() {
+            Self::Neon.as_str()
+        } else {
+            key
+        }
+    }
+
     /// Whether Guieb & Shook P.C. is the firm behind this key.
     #[must_use]
     pub fn is_guieb_shook(self) -> bool {
@@ -1386,9 +1397,11 @@ impl BrandKey {
     pub const fn local_port_env_var(self) -> Option<&'static str> {
         match self {
             // No dedicated local port: Navigator is the deployment default,
-            // so it already answers on the shared port, and Neon Law's pages
-            // are the same site.
-            Self::Navigator | Self::Neon => None,
+            // so it already answers on the shared port.
+            Self::Navigator => None,
+            // Its own port, because a client site lists only its own Brand's
+            // Projects.
+            Self::Neon => Some("NAVIGATOR_LOCAL_NEON_PORT"),
             Self::DeleteYourData => Some("NAVIGATOR_LOCAL_DELETE_YOUR_DATA_PORT"),
             Self::Vesta => Some("NAVIGATOR_LOCAL_VESTA_PORT"),
             Self::Abhaya => Some("NAVIGATOR_LOCAL_ABHAYA_PORT"),
@@ -3629,16 +3642,16 @@ mod tests {
         );
     }
 
-    /// The Navigator site needs no local port override — it is the default, so
-    /// it always answers on the ambient `PORT`. Every other key must
+    /// Navigator needs no local port override — it is the default key, so it
+    /// always answers on the ambient `PORT`. Every other key must
     /// name a distinct env var, so two house brands never fight over one
     /// local bind port.
     #[test]
-    fn only_the_navigator_site_has_no_local_port_env_var() {
+    fn only_the_default_key_has_no_local_port_env_var() {
         let mut seen = std::collections::HashSet::new();
         for key in BrandKey::ALL {
             let var = key.local_port_env_var();
-            assert_eq!(var.is_none(), key.serves_navigator_site(), "{key:?}");
+            assert_eq!(var.is_none(), *key == BrandKey::default(), "{key:?}");
             if let Some(var) = var {
                 assert!(seen.insert(var), "{var} is registered to two keys");
             }
@@ -3647,6 +3660,18 @@ mod tests {
             BrandKey::DeleteYourData.local_port_env_var(),
             Some("NAVIGATOR_LOCAL_DELETE_YOUR_DATA_PORT")
         );
+    }
+
+    #[test]
+    fn navigator_publishes_neon_laws_posts_and_testimonials() {
+        for key in BrandKey::ALL {
+            let expected = if *key == BrandKey::Navigator {
+                BrandKey::Neon
+            } else {
+                *key
+            };
+            assert_eq!(BrandKey::content_key(key.as_str()), expected.as_str());
+        }
     }
 
     /// The registry brands render distinct chrome, which is the whole point

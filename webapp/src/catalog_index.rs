@@ -133,18 +133,22 @@ pub async fn catalog_index_view() -> Result<CatalogIndexView, ServerFnError> {
     .unwrap_or_default();
     let application_store = consume_context::<store::application_store::ApplicationStore>();
     let testimonials = if content.include_testimonials {
-        store::testimonials::published_for_brand(&application_store, &content.brand_key, Some(12))
-            .await
-            .map_err(|error| ServerFnError::new(error.to_string()))?
-            .into_iter()
-            .map(|testimonial| TestimonialCard {
-                quote: testimonial.quote,
-                attribution: testimonial.attribution_label.unwrap_or_default(),
-                detail: None,
-                profile_image_url: None,
-                product_label: None,
-            })
-            .collect()
+        store::testimonials::published_for_brand(
+            &application_store,
+            views::brand::BrandKey::content_key(&content.brand_key),
+            Some(12),
+        )
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))?
+        .into_iter()
+        .map(|testimonial| TestimonialCard {
+            quote: testimonial.quote,
+            attribution: testimonial.attribution_label.unwrap_or_default(),
+            detail: None,
+            profile_image_url: None,
+            product_label: None,
+        })
+        .collect()
     } else {
         Vec::new()
     };

@@ -266,7 +266,7 @@ mod tests {
             forge.set_file(&project.code, &proposed.path, &proposed.content);
             assert!(propose().await.unwrap().contains("already names this folder"));
             assert_eq!(forge.update_pulls(&project.code).len(), 1);
-            let app = crate::router(crate::test_support::app_state(db.clone()).await);
+            let app = crate::test_support::on_neon_host(crate::router(crate::test_support::app_state(db.clone()).await));
             let sessions = crate::SessionStore::new(crate::test_support::TEST_SESSION_KEY);
             for (role, email, participation, expected) in [
                 (Role::Client, "client@example.test", "client", StatusCode::NOT_FOUND),
