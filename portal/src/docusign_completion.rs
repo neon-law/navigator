@@ -428,7 +428,7 @@ async fn reconcile(state: &AppState, receipt: &Receipt) -> anyhow::Result<Outcom
         let docs = provider
             .fetch_completed_documents(&crate::signature::SignatureRequestId(envelope_key))
             .await?;
-        crate::esignature_webhook::file_external_completion(
+        let filed = crate::esignature_webhook::file_external_completion(
             db,
             &state.storage,
             project,
@@ -436,6 +436,15 @@ async fn reconcile(state: &AppState, receipt: &Receipt) -> anyhow::Result<Outcom
             docs,
             binding.kind(),
             binding.retainer.as_deref(),
+        )
+        .await?;
+        store::project_envelopes::service_proof::queue_filing_task(
+            &pg,
+            receipt.firm_id,
+            receipt.account_id,
+            project,
+            receipt.envelope_id,
+            filed,
         )
         .await?;
         return Ok(Outcome::Filed(project));
@@ -902,6 +911,80 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn project_pdf_filing_keeps_two_internal_documents_on_completion_replay() {
+        packet_completion_replay(PacketCompletion::Filing).await;
+    }
+
+    #[tokio::test]
+    async fn approved_service_proof_completion_replay_preserves_the_dri_filing_task() {
+        packet_completion_replay(PacketCompletion::ServiceProof {
+            designate_dri: true,
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn approved_service_proof_completion_replay_leaves_the_task_unassigned_without_a_dri() {
+        packet_completion_replay(PacketCompletion::ServiceProof {
+            designate_dri: false,
+        })
+        .await;
+    }
+
+    enum PacketCompletion {
+        Filing,
+        ServiceProof { designate_dri: bool },
+    }
+
+    async fn seed_approved_service_proof(
+        db: &ApplicationStore,
+        pg: &super::PostgresDb,
+        project: Uuid,
+        account: Uuid,
+        envelope: Uuid,
+        is_dri: bool,
+    ) -> Uuid {
+        use store::persons::{NewPerson, Role};
+        use store::project_envelopes::service_proof::{self, Approval, Review};
+        use store::projects::{designate_dri, DriSide};
+
+        let person = NewPerson::with_role(
+            "Sample Filing Lawyer",
+            "filing-lawyer@example.test",
+            Role::Lawyer,
+        );
+        let dri = store::test_support::ensure_person(db, &person).await.id;
+        if is_dri {
+            designate_dri(db, project, dri, DriSide::Lawyer)
+                .await
+                .unwrap();
+        } else {
+            store::postgres::participation::add_on(pg, project, dri)
+                .await
+                .unwrap();
+        }
+        let review = Review {
+            pdf_sha256: "0".repeat(64),
+            document_name: "Document.pdf".into(),
+            recipients: serde_json::json!({}),
+        };
+        assert!(
+            service_proof::record_review(pg, project, account, envelope, &review)
+                .await
+                .unwrap()
+        );
+        let approval = Approval {
+            lawyer_id: dri,
+            approved_at: super::Utc::now(),
+        };
+        assert!(
+            service_proof::claim(pg, project, account, envelope, &review, &approval)
+                .await
+                .unwrap()
+        );
+        dri
+    }
+
+    async fn packet_completion_replay(completion: PacketCompletion) {
         use super::{reconcile, DocuSignSignatureProvider, Outcome, PostgresDb, Receipt, Utc};
         use serde_json::json;
         use std::sync::Arc;
@@ -920,6 +1003,11 @@ pub(crate) mod tests {
             let id = Uuid::now_v7();
             assert!(record_packet_draft(&pg, firm, account, project.id, id, true).await.unwrap());
             assert!(!record_packet_draft(&pg, firm, account, project.id, id, false).await.unwrap());
+            let reviewer = if let PacketCompletion::ServiceProof { designate_dri } = completion {
+                Some((seed_approved_service_proof(&db, &pg, project.id, account, id, designate_dri).await, designate_dri))
+            } else {
+                None
+            };
             let sent = serde_json::from_value(json!({"envelopeId":id,"status":"sent","navigatorFiling":false})).unwrap();
             observe(&pg, firm, account, project.id, Utc::now(), &sent).await.unwrap();
             assert!(packet_binding(&pg, firm, account, id).await.unwrap().unwrap().filing);
@@ -952,6 +1040,7 @@ pub(crate) mod tests {
 
             let receipt = Receipt { firm_id:firm, account_id:account, envelope_id:id, project_id:None };
             let mut previous_ids = Vec::new();
+            let mut previous_task = None;
             for pass in 0..2 {
                 assert!(matches!(reconcile(&state, &receipt).await.unwrap(), Outcome::Filed(filed) if filed == project.id));
                 let files = store::assets::for_docusign_envelope(&db, project.id, id).await.unwrap();
@@ -964,6 +1053,29 @@ pub(crate) mod tests {
                 }
                 let mut ids: Vec<_> = files.iter().map(|file| file.id).collect();
                 ids.sort_unstable();
+                let tasks = store::tasks::list_for_project(&pg, project.id).await.unwrap();
+                if let Some((lawyer, is_dri)) = reviewer {
+                    let [task] = tasks.as_slice() else { panic!("expected one filing Task"); };
+                    assert_eq!(task.assignee_id, is_dri.then_some(lawyer));
+                    assert_eq!(task.state, store::tasks::TaskState::Todo);
+                    let details = task.body.as_deref().unwrap();
+                    assert!(details.contains(&id.to_string()));
+                    assert!(ids.iter().all(|id| details.contains(&id.to_string())));
+                    assert_eq!(details.contains("Assign a lawyer DRI"), !is_dri);
+                    if let Some(previous) = previous_task {
+                        assert_eq!(task.id, previous);
+                        assert_eq!(task.title, "File signed proof through the court portal");
+                    } else {
+                        previous_task = Some(task.id);
+                        let patch = store::tasks::TaskUpdate {
+                            title: Some("File signed proof through the court portal".into()),
+                            ..Default::default()
+                        };
+                        store::tasks::update(&pg, project.id, task.id, lawyer, &patch).await.unwrap();
+                    }
+                } else {
+                    assert!(tasks.is_empty());
+                }
                 if pass == 0 {
                     previous_ids = ids;
                 } else {
