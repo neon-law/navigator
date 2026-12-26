@@ -61,6 +61,7 @@ fn refusals_hide_the_thread_and_explain_a_changed_list() {
 /// The worker is unreachable, then accepts: the first confirmation reports
 /// itself and files nothing, and the same list files on the next one.
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // One thread and worker serve both doors.
 async fn a_confirmed_thread_reaches_the_filing_worker_through_either_door() {
     store::test_support::with_native_application_fixture(|db, pg| async move {
         let fixture = crate::gmail_inbox_archive::tests::archive_fixture(db).await;
