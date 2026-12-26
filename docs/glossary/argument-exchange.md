@@ -1,13 +1,11 @@
 ---
 title: "Argument Exchange"
-description: >-
-  An Argument Exchange is an ordered point, expected response, and reply, each with supporting authority, on a lawyer's
-  hearing console.
+description: "A lawyer's hearing point, expected response, and reply, each with supporting authority."
 ---
 
 An Argument Exchange gives each side of an argument room for several lines. The lawyer authors exchanges in a
-`trial_prep` Notation. Each exchange has a title and three turns: `point`, `response`, and `reply`. Every turn carries
-`text` and `authority`. Authority text identifies the support for that turn; it does not create an
+`trial_prep` [Notation](notation.md). Each exchange has a title and three turns: `point`, `response`, and `reply`. Every
+turn carries `text` and `authority`. Authority text identifies the support for that turn; it does not create an
 [Authority](authority.md) record or verify the cited source.
 
 Declare the optional `argument_exchange` [Section](section.md) on the lawyer lens of a `hearing_console` Matter Page.

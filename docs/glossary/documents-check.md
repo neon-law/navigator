@@ -1,7 +1,6 @@
 ---
 title: "Documents Check"
-description: "A Documents Check runs a documents tree's matter-folder, filename, and collision
-  rules read-only, over any root laid out like documents/."
+description: "A read-only check of matter-folder, filename, and collision rules for a documents tree."
 ---
 
 The read-only report `navigator project documents check` prints: the [Matter Folder](matter-folder.md) membership,

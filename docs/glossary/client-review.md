@@ -1,12 +1,10 @@
 ---
 title: "Client Review"
-description: >-
-  The workflow prefix client_review lets the respondent review and approve attorney-approved drafts before a later
-  signature or closing step.
+description: "Respondent review of attorney-approved drafts before signing or closing."
 ---
 
-The workflow prefix `client_review` lets the respondent review and approve attorney-approved drafts before a later
-signature or closing step. See
+The `client_review` prefix lets a respondent approve drafts cleared by [Lawyer Review](lawyer-review.md) before
+[signature](signature.md) or closing. See
 [`notation-authoring`](../notation-authoring.md#what-runs-after-intake--the-step-registry) and
 [`workflows::step::STEP_PREFIXES`](../../workflows/src/step.rs).
 

@@ -1,8 +1,7 @@
 ---
 title: "Project Answer"
 description: >-
-  A Project Answer is a Project's latest still-valid answer to one questionnaire state, reused for confirmation on later
-  Notations.
+  A Project's latest still-valid answer to one questionnaire state, reused for confirmation on later Notations.
 ---
 
 A Project Answer is the latest still-valid [Answer](answer.md) to one questionnaire [State](state.md) on a

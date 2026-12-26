@@ -1,7 +1,6 @@
 ---
 title: "Closing Trailer"
-description: >-
-  A line in a pull-request body, such as Closes <ID>, that completes the named issue when the pull request merges.
+description: "A pull request line that closes the named issue on merge."
 ---
 
 A line in a pull-request body, such as `Closes <ID>`, that completes the named issue when the pull request merges. The

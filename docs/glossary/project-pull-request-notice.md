@@ -1,6 +1,6 @@
 ---
 title: "Project pull request notice"
-description: "A Project pull request notice records where one pull request's Slack message lives."
+description: "The saved location of a Project pull request's Slack message."
 ---
 
 The record of the one Slack message a Project repository's pull request keeps in the [Project](project.md)'s private

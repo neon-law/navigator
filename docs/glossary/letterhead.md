@@ -1,6 +1,6 @@
 ---
 title: Letterhead
-description: "The mark and contact lines a Brand frames its letters with, set on the Brand's edit page."
+description: "A Brand's letter mark and contact lines, set on its edit page."
 ---
 
 A **Letterhead** is what heads every [Letter](letter.md) a [Brand](brand.md) sends: its wordmark or uploaded logo, the

@@ -1,6 +1,6 @@
 ---
 title: "Trademark Filing Run"
-description: "A Trademark Filing Run is the resumable workflow that takes one trademark application to signature."
+description: "The resumable workflow that takes one trademark application to signature."
 ---
 
 A Trademark Filing Run takes one [Trademark Application](trademark-application.md) from `check` to the drafted invoice.

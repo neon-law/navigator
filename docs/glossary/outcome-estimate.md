@@ -1,8 +1,6 @@
 ---
 title: Outcome Estimate
-description: >-
-  A lawyer's dated view of how a contingent matter ends: odds and gross recovery for winning at trial, settling, and
-  losing.
+description: "A lawyer's dated odds and gross recovery estimates for trial victory, settlement, and loss."
 ---
 
 An **Outcome Estimate** is a lawyer's current judgment of how a matter will end. It names exactly three outcomes, each

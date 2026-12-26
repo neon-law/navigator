@@ -3,7 +3,8 @@ title: "Plan First Contact"
 description: "A direct Legal Plan member inquiry screened for conflicts before counsel receives an unsent reply."
 ---
 
-A Plan First Contact links the member's first inbound email to the Firm's [Staged Assignment](staged-assignment.md).
+A Plan First Contact links the member's first inbound email to the [Firm](firm.md)'s [Staged
+Assignment](staged-assignment.md).
 
 Code: `store::plan_first_contacts::prepare`.
 

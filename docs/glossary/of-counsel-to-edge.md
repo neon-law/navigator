@@ -1,7 +1,6 @@
 ---
 title: "Of Counsel To Edge"
-description: >-
-  An Of Counsel To Edge records that a lawyer or firm is of counsel to a law firm.
+description: "A record that a lawyer or Firm is of counsel to a law firm."
 ---
 
 The Relationship Edge kind `of_counsel_to`: A is of counsel to B, a law firm — associated with it without being a

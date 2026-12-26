@@ -5,7 +5,7 @@ description: >-
 ---
 
 A support email thread whose reply token routes later hops to the same exchange. It may link to a running
-[Notation](notation.md) and to a Firm or Project as the exchange is assigned.
+[Notation](notation.md) and to a [Firm](firm.md) or Project as the exchange is assigned.
 
 Code: `store::email_conversations::EmailConversation`.
 

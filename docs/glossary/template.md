@@ -1,7 +1,6 @@
 ---
 title: "Template"
-description: >-
-  A Template is the authored Markdown file that supplies a Notation’s metadata, questionnaire, workflow, and body.
+description: "Authored Markdown supplying a Notation's metadata, questionnaire, workflow, and body."
 ---
 
 The authored Markdown file a [Notation](../notation.md#notation) is created from: the firm's drafted text plus the

@@ -1,8 +1,6 @@
 ---
 title: "Work In Progress"
-description: >-
-  Work In Progress is the unbilled value of a matter: billable time at its snapshotted rates plus confirmed costs no
-  invoice has drawn.
+description: "Unbilled matter value from billable time at captured rates and confirmed costs not yet invoiced."
 ---
 
 **Work In Progress** (WIP) is one of the two per-matter financial projections, beside the [Outstanding

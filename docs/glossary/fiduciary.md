@@ -1,8 +1,8 @@
 ---
 title: "Fiduciary"
 description: >-
-  A Fiduciary is a person who acts for another under a duty of loyalty and care, such as a trustee, an executor, a
-  guardian, or an agent under a power of attorney.
+  A person who acts for another under duties of loyalty and care, including a trustee, executor, guardian, or agent
+  under a power of attorney.
 ---
 
 A person who holds property or acts for another under a duty of loyalty and care: a trustee for a trust's

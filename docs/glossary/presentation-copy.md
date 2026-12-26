@@ -1,8 +1,6 @@
 ---
 title: "Presentation Copy"
-description: >-
-  A Presentation Copy is the copy of a proposed order handed to the judicial officer to sign, without the PROPOSED label
-  the copy filed with the Clerk carries.
+description: "The proposed order given to the judicial officer to sign, without the filed copy's PROPOSED label."
 ---
 
 The copy of a proposed order a lawyer hands the judicial officer at presentation, in person or electronically. Where a

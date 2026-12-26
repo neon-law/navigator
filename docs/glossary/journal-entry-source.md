@@ -1,6 +1,6 @@
 ---
 title: "Journal Entry Source"
-description: "The link between a Journal Entry and one Source Reference supporting it."
+description: "A link from a Journal Entry to one supporting Source Reference."
 ---
 
 This internal join associates a [Journal Entry](journal-entry.md) with a [Source Reference](source-reference.md) within

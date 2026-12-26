@@ -1,8 +1,6 @@
 ---
 title: "Lens"
-description: >-
-  A Lens is the face of a Matter Page a reader sees, client, lawyer, or clerk, chosen by their participation on the
-  matter.
+description: "The client, lawyer, or clerk view of a Matter Page selected by the reader's participation."
 ---
 
 The face of a [Matter Page](matter-page.md) one reader sees. There are three: `client`, `lawyer`, and `clerk`. A page

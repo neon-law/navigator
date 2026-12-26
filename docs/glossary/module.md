@@ -1,11 +1,11 @@
 ---
 title: "Module"
-description: "A Module is a per-matter capability enabled by lawyers on a Project."
+description: "A Project capability enabled by lawyers."
 ---
 
-A per-matter **capability**, enabled by lawyers on a Project. Every Project opens as a blank slate; practice-area
-capability arrives as modules rather than as a project type, because one engagement can run litigation **and** a cap
-table at once and a single type column cannot express that.
+A per-matter **capability**, enabled by lawyers on a [Project](project.md). Every Project opens as a blank slate;
+practice-area capability arrives as modules rather than as a project type, because one engagement can run litigation
+**and** a cap table at once and a single type column cannot express that.
 
 Code: `store::project_modules::Module`, `store::project_modules::enable`.
 

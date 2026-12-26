@@ -1,8 +1,6 @@
 ---
 title: "Exhibit Set"
-description: >-
-  An Exhibit Set is one PDF of lettered exhibits to a declaration, kept in a Court Paper Folder's Exhibits folder and
-  divided by slip sheets.
+description: "One slip-sheeted PDF of lettered declaration exhibits in a Court Paper Folder's Exhibits folder."
 ---
 
 An Exhibit Set is one PDF of the [Exhibits](exhibit.md) attached to a declaration, kept in a [Court Paper

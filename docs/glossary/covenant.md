@@ -1,6 +1,6 @@
 ---
 title: "Covenant"
-description: "A Covenant is a legal, professional, or contractual obligation Navigator must honor."
+description: "A legal, professional, or contractual obligation Navigator must honor."
 ---
 
 A Covenant is an obligation arising from applicable law, a lawyer's professional duties, an engagement agreement, or a

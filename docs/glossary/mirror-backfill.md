@@ -1,7 +1,6 @@
 ---
 title: "Mirror Backfill"
-description: >-
-  A Mirror Backfill is the recorded proof that a deployment's historical rows were copied into PostgreSQL.
+description: "The recorded proof that a deployment's historical rows were copied into PostgreSQL."
 ---
 
 A deployment whose rows came from an earlier store keeps one record for each import run. Navigator reads that record at

@@ -1,8 +1,8 @@
 ---
 title: "Member Contacts"
 description: >-
-  Member Contacts are the people on a firm member's open matters, kept in that member's own Google Contacts so Google
-  Voice and Google Fi name the caller.
+  A Firm member's open-matter contacts, synced to their Google Contacts for caller identification in Google Voice and
+  Google Fi.
 ---
 
 Every firm-side participant on a [Project](project.md), whether lawyer, clerk, or admin, gets a Google contact for each

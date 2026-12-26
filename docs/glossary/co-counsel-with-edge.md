@@ -1,7 +1,6 @@
 ---
 title: "Co-Counsel With Edge"
-description: >-
-  A Co-Counsel With Edge records that two lawyers or law firms jointly represent the same party.
+description: "A record that two lawyers or Firms jointly represent one party."
 ---
 
 The Relationship Edge kind `co_counsel_with`: A and B jointly represent the same party. Each also carries a [Represents

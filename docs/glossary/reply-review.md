@@ -1,8 +1,6 @@
 ---
 title: "Reply Review"
-description: >-
-  A Reply Review is the editable preview of an Inbox reply, naming who receives it and by which channel, before a lawyer
-  sends it.
+description: "An editable Inbox reply preview showing its recipient and channel before lawyer sending."
 ---
 
 The last step before an [Inbox](inbox.md) reply leaves Navigator. The composer under a Firm Inbox

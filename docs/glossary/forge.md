@@ -1,9 +1,9 @@
 ---
 title: "Forge"
-description: "The service hosting a Project's repository and merge loop: review request, check, and deployment run."
+description: "A service hosting a Project repository, review requests, checks, and deployments."
 ---
 
-A Project's repository lives on its Firm's Forgejo, at `<firm-org>/<code>` under the deployment's
+A Project's repository lives on its [Firm](firm.md)'s Forgejo, at `<firm-org>/<code>` under the deployment's
 `NAVIGATOR_FORGEJO_ROOT_URL`. A forge owns the nouns the landing lane reads: the review request that carries a branch's
 change to a base, merge-when-green (the forge's own queue for merging a request once its required check passes), the
 required check that must be green before the merge, the merge commit a merge produces, and the deployment run the merge

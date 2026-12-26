@@ -1,8 +1,6 @@
 ---
 title: "Service List"
-description: >-
-  A Service List is the set of people a court notice is electronically mailed to, each named with the party they appear
-  for.
+description: "Recipients of a court's electronic notice, with the parties they appear for."
 ---
 
 The people a [Notice of Electronic Filing](notice-of-electronic-filing.md) was electronically mailed to. Each entry is a

@@ -1,8 +1,6 @@
 ---
 title: "Discovery Request"
-description: >-
-  A Discovery Request is one served set of written discovery on a case, whose kind is interrogatories, requests for
-  production, or requests for admission.
+description: "One served set of interrogatories, production requests, or admission requests in a case."
 ---
 
 One served set of written discovery on a litigation case, with its numbered items and the responses and objections to

@@ -1,8 +1,7 @@
 ---
 title: "Nightly Project Update"
 description: >-
-  A Nightly Project Update is the parent DAG that walks every Project each weeknight and runs tagged child DAGs for
-  membership, Slack, repository, and calendar.
+  A weeknight parent DAG that runs tagged membership, Slack, repository, and calendar DAGs for each Project.
 ---
 
 The weeknight routine cleanup of every [Project](project.md) in a [Deployment Environment](deployment-environment.md).

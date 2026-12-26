@@ -1,7 +1,6 @@
 ---
 title: "Practice Guide"
-description: >-
-  A Practice Guide is a matter page kind: the lawyer's working plan for a matter, on one page a client can read.
+description: "A client-readable Matter Page kind for the lawyer's working plan."
 ---
 
 A [Matter Page](matter-page.md) kind that is a matter's working plan: the [Rule Clocks](rule-clocks.md) it runs against,

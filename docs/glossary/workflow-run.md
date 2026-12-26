@@ -1,6 +1,6 @@
 ---
 title: "Workflow Run"
-description: "A Workflow Run is one execution of a Workflow in its runtime."
+description: "One execution of a Workflow in its runtime."
 ---
 
 A Workflow Run is one execution of a [Workflow](workflow.md). A durable runtime identifies its executions and retains

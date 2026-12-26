@@ -1,6 +1,6 @@
 ---
 title: "Signer Box"
-description: "A Signer Box is a questionnaire State the signer completes by hand on the printed document."
+description: "A questionnaire State the signer completes by hand on paper."
 ---
 
 A questionnaire [State](state.md) declared `completed_by: signer`: a blank the signer fills in with a pen after the

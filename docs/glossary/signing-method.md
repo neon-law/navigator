@@ -1,6 +1,6 @@
 ---
 title: "Signing Method"
-description: "A Signing Method records how an executed Document was signed: wet ink, DocuSign, or Dropbox Sign."
+description: "An executed Document's signature method, whether wet ink, DocuSign, or Dropbox Sign."
 ---
 
 A Signing Method records how an executed [Document](document.md) was signed: `wet_ink` for a hand-signed original,

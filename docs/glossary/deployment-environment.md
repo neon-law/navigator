@@ -1,6 +1,6 @@
 ---
 title: "Deployment Environment"
-description: "A Deployment Environment is the infrastructure profile selected by NAVIGATOR_ENVIRONMENT."
+description: "The infrastructure profile selected by NAVIGATOR_ENVIRONMENT."
 ---
 
 The infrastructure profile selected by `NAVIGATOR_ENVIRONMENT`. Local Kind uses exact `dev`. Hosted staging and

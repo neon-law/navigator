@@ -1,12 +1,11 @@
 ---
 title: "Inbox Mailbox"
-description: >-
-  An Inbox Mailbox is a personal or shared receiving scope for Conversations within a Firm.
+description: "A personal or shared receiving scope for a Firm's Conversations."
 ---
 
-An Inbox Mailbox groups the Conversations received by one personal account or a separately routed shared address. The
-verified account owner uses an [Inbox Mailbox Grant](inbox-mailbox-grant.md) to share a Conversation or delegate the
-mailbox to a named Firm teammate. A shared mailbox uses a Navigator roster.
+An Inbox Mailbox groups the [Conversations](conversation.md) received by one personal account or a separately routed
+shared address. The verified account owner uses an [Inbox Mailbox Grant](inbox-mailbox-grant.md) to share a Conversation
+or delegate the mailbox to a named Firm teammate. A shared mailbox uses a Navigator roster.
 
 Code: `store::inbox::mailboxes::Mailbox`, `store::inbox::mailboxes::visible_mailboxes`.
 

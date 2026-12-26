@@ -5,7 +5,7 @@ description: >-
 ---
 
 The Relationship Edge kind `reports_to`: A reports to B within an organization. Both usually also carry an [Employs
-Edge](employs-edge.md) from the same Entity.
+Edge](employs-edge.md) from the same [Entity](entity.md).
 
 Code: `model::relationship_kinds::RelationshipKind`.
 

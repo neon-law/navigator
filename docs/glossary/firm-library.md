@@ -1,6 +1,6 @@
 ---
 title: "Firm Library"
-description: "A Firm Library is a Firm's shared catalog of the Drafts and defaults its matters start from."
+description: "A Firm's shared Drafts and matter defaults."
 ---
 
 The [Firm](firm.md)'s shared catalog: the Drafts and defaults every matter of the Firm starts from, kept in the

@@ -1,10 +1,11 @@
 ---
 title: "Conversation"
-description: "A Conversation is an exchange with an external account, scoped to a Firm and supported channel."
+description: "An exchange with an external account, scoped to a Firm and supported channel."
 ---
 
-An exchange on a supported channel with an external account. It belongs to a Firm from the moment it arrives. A Project
-sees it only after a separate attribution operation, and a reassignment moves the history to the new Project.
+An exchange on a supported channel with an external account. It belongs to a [Firm](firm.md) from the moment it arrives.
+A [Project](project.md) sees it only after a separate attribution operation, and a reassignment moves the history to the
+new Project.
 
 Code: `store::inbox::Conversation`.
 

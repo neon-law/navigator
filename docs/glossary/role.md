@@ -1,6 +1,6 @@
 ---
 title: "Role"
-description: "A Role is the system-wide authorization tier a Person carries in person.role."
+description: "The system-wide authorization tier a Person carries in person.role."
 ---
 
 The **system-wide authorization tier** a [Person](person.md) carries in `person.role`. A person holds exactly one of

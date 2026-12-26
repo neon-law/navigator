@@ -1,7 +1,6 @@
 ---
 title: "Relationship Edge Kind"
-description: >-
-  A Relationship Edge Kind is one value of the closed vocabulary that names what a Relationship Edge asserts.
+description: "One value in the closed vocabulary of what a Relationship Edge asserts."
 ---
 
 The `kind` a [Relationship Edge](relationship-edge.md) carries, naming the tie it asserts. Every kind reads "A `<kind>`

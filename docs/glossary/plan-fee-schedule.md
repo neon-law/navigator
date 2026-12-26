@@ -1,7 +1,6 @@
 ---
 title: Plan Fee Schedule
-description: >-
-  What a Legal Plan pays for one covered benefit, held as effective-dated, append-only rows per Firm.
+description: "A Firm's effective-dated, append-only record of what a Legal Plan pays for one benefit."
 ---
 
 A **Plan Fee Schedule** row is what a [Legal Plan](legal-plan.md) pays for one covered benefit — a document review, a

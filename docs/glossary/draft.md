@@ -1,6 +1,6 @@
 ---
 title: "Draft"
-description: "Draft is the lawyer’s English name for a Template."
+description: "The lawyer’s English name for a Template."
 ---
 
 **Draft** is the lawyer's English name for a **[Template](template.md)**: the same authored Markdown file and the same

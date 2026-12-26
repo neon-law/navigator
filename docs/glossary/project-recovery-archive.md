@@ -1,8 +1,6 @@
 ---
 title: "Project Recovery Archive"
-description: >-
-  A Project Recovery Archive is a verified, immutable generation of one Project's complete recoverable record, kept in
-  the private archived-projects bucket.
+description: "A verified, immutable generation of one Project's complete recoverable record in private storage."
 ---
 
 The internal copy that lets a [Project](project.md) be rebuilt after its active copies are gone. Each generation holds

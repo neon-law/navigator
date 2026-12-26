@@ -1,8 +1,6 @@
 ---
 title: "Firm Office"
-description: >-
-  A Firm Office is one office a Firm publishes for a state: its address, under the state it serves, with at most one
-  marked as the Firm's default.
+description: "A Firm's published office address by state, with at most one default office."
 ---
 
 One office a [Firm](firm.md) publishes through its [Brand](brand.md): the street address, published under the state it

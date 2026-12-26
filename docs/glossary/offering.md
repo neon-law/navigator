@@ -1,6 +1,6 @@
 ---
 title: "Offering"
-description: "An Offering is the named item a Purchase paid for."
+description: "The named item a Purchase paid for."
 ---
 
 The named item a [Purchase](purchase.md) paid for, copied onto the row with its price and cadence so a later change

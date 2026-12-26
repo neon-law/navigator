@@ -1,6 +1,6 @@
 ---
 title: "Assistant Chat"
-description: "An Assistant Chat is one signed-in client's private exchange with Navigator's assistant."
+description: "A signed-in client's private exchange with Navigator's assistant."
 ---
 
 One signed-in client's private exchange with Navigator's assistant, a Claude [LLM](llm.md) hosted on Google Cloud, at

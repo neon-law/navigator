@@ -1,6 +1,6 @@
 ---
 title: "Directly Responsible Individual (DRI)"
-description: "\"DRI\" names two distinct accountability markers, one per domain, and neither implies the other."
+description: "Independent accountability markers for a Project participant and a Firm administrator."
 ---
 
 "DRI" names two distinct accountability markers, and neither implies the other:

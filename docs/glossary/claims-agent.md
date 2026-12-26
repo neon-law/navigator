@@ -1,8 +1,6 @@
 ---
 title: "Claims Agent"
-description: >-
-  The vendor administering claims in a bankruptcy case — Kroll, Epiq, Stretto — whose website hosts the case's key
-  documents outside the court's own docket.
+description: "A bankruptcy claims administrator whose website hosts key case documents outside the court docket."
 ---
 
 The vendor administering claims in a bankruptcy case — Kroll, Epiq, Stretto and their peers. In a Chapter 11 the

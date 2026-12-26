@@ -1,6 +1,6 @@
 ---
 title: Cost Source Reference
-description: The provider identity a Project Cost names for the transaction its money came from.
+description: "The provider identifier of the transaction behind a Project Cost."
 ---
 
 A **Cost Source Reference** is the provider identity a [Project Cost](project-cost.md) carries for where its money came

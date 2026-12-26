@@ -1,6 +1,6 @@
 ---
 title: "Case Timeline"
-description: "A Case Timeline presents a Project's Docket Entries and open Deadlines in date order."
+description: "A Project's Docket Entries and open Deadlines in date order."
 ---
 
 The litigation [Matter Page](matter-page.md) section that presents [Docket Entries](docket-entry.md) with their linked

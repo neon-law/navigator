@@ -1,6 +1,6 @@
 ---
 title: Call Script
-description: "What a caller hears on a Brand Phone Number: a greeting, the extensions that forward, and a fallback."
+description: "A Brand Phone Number's greeting, forwarding extensions, and fallback."
 ---
 
 A **Call Script** is what a caller hears when a [Brand Phone Number](brand-phone-number.md) picks up: an opening

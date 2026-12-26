@@ -1,6 +1,6 @@
 ---
 title: "Person Phone"
-description: "A Person Phone is one of a Person's phone numbers, normalized to E.164 with a label and a primary flag."
+description: "One of a Person's phone numbers, normalized to E.164 with a label and a primary flag."
 ---
 
 One phone number belonging to a [Person](person.md), normalized to E.164 (a leading `+`, then 8–15 digits) at the write

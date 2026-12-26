@@ -1,8 +1,7 @@
 ---
 title: "Repository Governance"
 description: >-
-  Repository Governance is the merge policy every Project repository on Forgejo keeps: squash merge only, a protected
-  main, and the project gate as its required check.
+  Forgejo's policy for Project repositories: squash merge only, protected main, and a required project gate.
 ---
 
 The settings a [Project](project.md)'s Forgejo repository holds so that every change reaches `main` by pull request. It

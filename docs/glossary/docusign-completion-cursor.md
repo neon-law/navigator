@@ -1,6 +1,6 @@
 ---
 title: "DocuSign completion cursor"
-description: "The DocuSign completion cursor records how far Navigator has scanned a Firm's DocuSign account."
+description: "The saved scan position for a Firm's DocuSign account."
 ---
 
 The scheduled poll records the end of the last successfully scanned time range. The next poll uses that checkpoint to

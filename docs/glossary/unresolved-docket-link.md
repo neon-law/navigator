@@ -1,6 +1,6 @@
 ---
 title: "Unresolved Docket Link"
-description: "A filed document in Docket Filings that no Docket Entry links yet, kept without an invented entry number."
+description: "A document in Docket Filings awaiting a Docket Entry link, with no assigned entry number."
 ---
 
 An [Unresolved Docket Link](unresolved-docket-link.md) is a [Document](document.md) in [Docket

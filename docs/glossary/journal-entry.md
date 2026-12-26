@@ -1,10 +1,11 @@
 ---
 title: "Journal Entry"
-description: "A Journal Entry is one immutable, balanced economic event in a Firm's authoritative journal."
+description: "One immutable, balanced economic event in a Firm's authoritative journal."
 ---
 
-A Journal Entry belongs to one [Firm](firm.md). Its postings balance separately in each exact asset unit. A Project
-allocation identifies the matter benefiting from a posting; it does not change the Firm that owns the journal.
+A Journal Entry belongs to one [Firm](firm.md). Its postings balance separately in each exact asset unit. A
+[Project](project.md) allocation identifies the matter benefiting from a posting; it does not change the Firm that owns
+the journal.
 
 Code: `store::firm_journal::JournalEntry`, `store::firm_journal::JournalStore`.
 

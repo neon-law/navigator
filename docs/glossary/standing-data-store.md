@@ -1,6 +1,6 @@
 ---
 title: "Standing Data Store"
-description: "The Standing Data Store is where Navigator’s rows live."
+description: "Where Navigator’s rows live."
 ---
 
 Where Navigator's persistent rows live. PostgreSQL is the relational model for new storage work. SQLx supplies the

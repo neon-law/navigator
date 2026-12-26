@@ -1,8 +1,6 @@
 ---
 title: "Beneficiary"
-description: >-
-  A Beneficiary is a person or entity entitled to benefit from a trust, an estate, an account, or a policy that a
-  fiduciary administers.
+description: "A person or entity entitled to benefit from a fiduciary-administered trust, estate, account, or policy."
 ---
 
 A [Person](person.md) or [Entity](entity.md) entitled to benefit from a trust, an estate, an account, or a policy. A

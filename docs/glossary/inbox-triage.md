@@ -1,7 +1,6 @@
 ---
 title: "Inbox Triage"
-description: >-
-  One Message's privilege flag, suggested Project, and the audit trail of how both were decided.
+description: "A Message's privilege flag and suggested Project, with the decision audit trail."
 ---
 
 The triage row for one inbound [Message](message.md): whether the message is privileged, which [Project](project.md) is

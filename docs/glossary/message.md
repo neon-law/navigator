@@ -1,6 +1,6 @@
 ---
 title: "Message"
-description: "A Message is one inbound, outbound, or internal entry in a Conversation transcript."
+description: "One inbound, outbound, or internal entry in a Conversation transcript."
 ---
 
 One inbound, outbound, or internal entry in a [`Conversation`](conversation.md). The shared transcript records delivery

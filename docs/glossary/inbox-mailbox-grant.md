@@ -1,7 +1,6 @@
 ---
 title: "Inbox Mailbox Grant"
-description: >-
-  An Inbox Mailbox Grant gives a named Firm teammate access to an Inbox Mailbox or one Conversation.
+description: "A named Firm teammate's access to an Inbox Mailbox or one Conversation."
 ---
 
 An Inbox Mailbox Grant records access to a shared [Inbox Mailbox](inbox-mailbox.md), a delegated personal mailbox, or

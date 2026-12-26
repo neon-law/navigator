@@ -1,8 +1,7 @@
 ---
 title: "Estate Asset"
 description: >-
-  An Estate Asset is one line of an estate plan's asset schedule on a Project, recording how the property passes and
-  whether it is funded into the plan.
+  An estate plan's asset schedule entry recording how the asset passes and whether it is funded into the plan.
 ---
 
 One line of an estate plan's asset schedule on a [Project](project.md). A line names the property by `category` and

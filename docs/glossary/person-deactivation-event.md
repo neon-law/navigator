@@ -1,6 +1,6 @@
 ---
 title: "Person Deactivation Event"
-description: "An immutable record that a firm deactivated a Person who left it, or reactivated them, and who did."
+description: "An immutable record of who deactivated or reactivated a Person who left a Firm."
 ---
 
 Each event names the [Person](person.md), the actor, whether the Person was deactivated or reactivated, and when. A

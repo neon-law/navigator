@@ -1,8 +1,6 @@
 ---
 title: Fee Structure
-description: >-
-  How an attorney's hour or a matter is priced — effective-dated hourly rates, a matter's current flat fee, or a
-  contingent share of the recovery.
+description: "Effective-dated hourly rates, a matter's current flat fee, or a contingent share of recovery."
 ---
 
 A **Fee Structure** is how the firm prices work: an attorney's hourly rate, a matter's flat fee, or a [Contingency

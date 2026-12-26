@@ -1,6 +1,6 @@
 ---
 title: "Person"
-description: "A Person is a human contact."
+description: "A human contact."
 ---
 
 A human contact: a client, a lawyer, a firm worker, or anyone else the firm knows. The system-wide [Role](role.md) lives

@@ -1,6 +1,6 @@
 ---
 title: "Post"
-description: "A Post is one Brand's article, stored as a database row and presented at /blog on that Brand's host."
+description: "A Brand article stored in the database and shown at /blog on its host."
 ---
 
 An article owned by one registered [`Brand`](brand.md). The `post` row is the authority: it holds the article's

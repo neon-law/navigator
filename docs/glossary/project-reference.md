@@ -1,6 +1,6 @@
 ---
 title: "Project Reference"
-description: "A Project Reference names a Person or Entity a Project verified without granting them any standing on it."
+description: "A Person or Entity verified by a Project without gaining standing on it."
 ---
 
 A [Project](project.md)'s record of a [Person](person.md) or [Entity](entity.md) it has verified — a counterparty, its

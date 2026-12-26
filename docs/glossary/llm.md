@@ -1,6 +1,6 @@
 ---
 title: "LLM"
-description: "An LLM is a large language model trained to process and generate text."
+description: "A large language model trained to process and generate text."
 ---
 
 A large language model processes text in units called tokens. Given instructions and context, it predicts successive

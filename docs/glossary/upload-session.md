@@ -1,6 +1,6 @@
 ---
 title: "Upload Session"
-description: "An Upload Session is one in-flight streaming upload of a document the buffered upload door cannot take."
+description: "A streaming upload for a document too large for buffered upload."
 ---
 
 One row in the `document_upload_session` table: a streaming upload of a [Document Asset](asset.md) larger than the

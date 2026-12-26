@@ -1,7 +1,6 @@
 ---
 title: "Ingestion"
-description: >-
-  An Ingestion is an inbound artifact that lands on a Project, such as an email attachment, scan, upload, fax, or video.
+description: "An inbound artifact admitted to a Project, such as an attachment, scan, upload, fax, or video."
 ---
 
 One inbound artifact landing on a [Project](project.md) — an email attachment, a scanned letter, an upload from a

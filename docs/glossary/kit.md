@@ -1,6 +1,6 @@
 ---
 title: Kit
-description: "A Kit is the versioned Project Skill a matter applied, recorded on the matter with the version string."
+description: "The Project Skill and version a matter applies."
 ---
 
 A **Kit** is the versioned [Project Skill](project-skill.md) a [Project](project.md) applies: one public playbook, one
