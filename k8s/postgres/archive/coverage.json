@@ -1288,6 +1288,13 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "invoice_debit",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "matter_invoice_credit",
         "kind": "table",
         "accessible": true

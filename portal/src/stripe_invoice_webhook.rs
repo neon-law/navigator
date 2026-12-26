@@ -28,6 +28,9 @@ enum InvoiceRef<'a> {
     /// intent — and the ledger resolves the invoice from the payment
     /// recorded for them.
     Charge(Vec<&'a str>),
+    /// A bank debit started clearing. The charge names its Customer and no
+    /// invoice, so each invoice that Customer can be paying is refreshed.
+    Customer(&'a str),
 }
 
 impl<'a> InvoiceRef<'a> {
@@ -96,6 +99,9 @@ fn matching_invoice<'a>(
         | "charge.dispute.closed"
         | "charge.dispute.funds_withdrawn"
         | "charge.dispute.funds_reinstated" => InvoiceRef::payment_evidence(object)?,
+        "charge.pending" => {
+            optional_field(object, "customer")?.map_or(InvoiceRef::Ignored, InvoiceRef::Customer)
+        }
         _ => InvoiceRef::Ignored,
     })
 }
@@ -184,36 +190,19 @@ pub(crate) async fn webhook(
     let Ok(mode) = store::firm_secrets::stripe_mode() else {
         return StatusCode::BAD_REQUEST;
     };
-    let (stripe_invoice_id, ledger_row) = match matching_invoice(
-        &event,
-        &account,
-        mode == store::firm_secrets::Mode::Live,
-    ) {
-        Ok(InvoiceRef::Invoice(id)) => (id.to_owned(), None),
+    let mode = mode == store::firm_secrets::Mode::Live;
+    let found = match matching_invoice(&event, &account, mode) {
+        Ok(InvoiceRef::Invoice(id)) => Ok(vec![(id.to_owned(), None)]),
+        Ok(InvoiceRef::Customer(customer)) => {
+            store::invoice_debits::payable_by_customer(&account, customer)
+                .await
+                .map(ledger_targets)
+        }
         Ok(InvoiceRef::Charge(evidence)) => {
             let evidence: Vec<String> = evidence.into_iter().map(str::to_owned).collect();
-            match matter_invoices::for_payment_external(&evidence).await {
-                Ok(Some((project_id, invoice_id))) => {
-                    (invoice_id.to_string(), Some((project_id, invoice_id)))
-                }
-                Ok(None) => {
-                    tracing::warn!(
-                        event = "stripe_invoice_event_unmatched",
-                        kind = event["type"].as_str().unwrap_or_default(),
-                        firm_id = %firm,
-                        "no ledger invoice records this charge"
-                    );
-                    return StatusCode::NO_CONTENT;
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        event = "stripe_invoice_refresh_failed",
-                        firm_id = %firm,
-                        error = %error
-                    );
-                    return StatusCode::SERVICE_UNAVAILABLE;
-                }
-            }
+            matter_invoices::for_payment_external(&evidence)
+                .await
+                .map(ledger_targets)
         }
         Ok(InvoiceRef::Ignored) => {
             tracing::warn!(
@@ -226,19 +215,48 @@ pub(crate) async fn webhook(
         }
         Err(status) => return status,
     };
-    let result = refresh_matched(&state, firm, &account, &stripe_invoice_id, ledger_row).await;
-    match result {
-        Ok(()) => StatusCode::NO_CONTENT,
-        Err(error) => {
-            tracing::warn!(
-                event = "stripe_invoice_refresh_failed",
-                firm_id = %firm,
-                stripe_invoice_id = %stripe_invoice_id,
-                error = %error
-            );
-            StatusCode::SERVICE_UNAVAILABLE
+    let targets = match found {
+        Ok(targets) => targets,
+        Err(error) => return refresh_failed(firm, None, &error),
+    };
+    if targets.is_empty() {
+        tracing::warn!(
+            event = "stripe_invoice_event_unmatched",
+            kind = event["type"].as_str().unwrap_or_default(),
+            firm_id = %firm,
+            "no ledger invoice matches this charge"
+        );
+    }
+    for (id, ledger_row) in targets {
+        if let Err(error) = refresh_matched(&state, firm, &account, &id, ledger_row).await {
+            return refresh_failed(firm, Some(&id), error.as_ref());
         }
     }
+    StatusCode::NO_CONTENT
+}
+
+/// An invoice to refresh: the id to log, and its ledger row when the ledger resolved it.
+type Target = (String, Option<(uuid::Uuid, uuid::Uuid)>);
+
+fn ledger_targets(rows: impl IntoIterator<Item = (uuid::Uuid, uuid::Uuid)>) -> Vec<Target> {
+    rows.into_iter()
+        .map(|row| (row.1.to_string(), Some(row)))
+        .collect()
+}
+
+/// Log a refresh that did not finish and ask Stripe to deliver the event again.
+fn refresh_failed(
+    firm: uuid::Uuid,
+    stripe_invoice_id: Option<&str>,
+    error: &(dyn std::error::Error + 'static),
+) -> StatusCode {
+    tracing::warn!(
+        event = "stripe_invoice_refresh_failed",
+        firm_id = %firm,
+        stripe_invoice_id,
+        error = %error
+    );
+    StatusCode::SERVICE_UNAVAILABLE
 }
 
 /// Resolves the event's invoice and refreshes it from Stripe when the
@@ -290,6 +308,10 @@ pub(crate) async fn refresh(
     let stripe =
         crate::matter_invoice_api::client_for(store, kms, &mut key, invoice.project_id, invoice)
             .await?;
+    // Read the charges before the invoice: a debit seen here as cleared is then already credited in the snapshot,
+    // so the ledger never drops it from "processing" before the payment is recorded. Refunds and disputes come from
+    // the same read (ENG-1441).
+    let charges = read_back_charges(&stripe, id).await;
     let Some(snapshot) = stripe.invoice_if_exists(id).await? else {
         // Stripe deletes only drafts: a draft deleted there is closed here and its work is billable again.
         if invoice.status == Status::Draft {
@@ -313,10 +335,7 @@ pub(crate) async fn refresh(
         }
         _ => Ok(false),
     };
-    // Refunds and disputes read back under the same snapshot discipline
-    // the invoice status does (ENG-1441). The payment is recorded before
-    // money that left it.
-    let charges = read_back_charges(&stripe, id).await;
+    // The payment is recorded before money that left it.
     apply_snapshot(
         &stripe,
         invoice,
@@ -325,6 +344,7 @@ pub(crate) async fn refresh(
         holds_invoice(&charges),
     )
     .await?;
+    record_debits(invoice, &charges).await?;
     record_returns(&stripe, invoice, &charges).await?;
     delivery?;
     Ok(())
@@ -354,6 +374,27 @@ fn holds_invoice(charges: &[billing::stripe::InvoiceCharge]) -> bool {
         .any(billing::stripe::ChargeDispute::holds_invoice)
 }
 
+/// Move each bank debit on the invoice to the state its charge reports.
+async fn record_debits(
+    invoice: &MatterInvoice,
+    charges: &[billing::stripe::InvoiceCharge],
+) -> anyhow::Result<()> {
+    use store::invoice_debits::{observe, DebitState, Observation};
+    let reported = charges
+        .iter()
+        .filter_map(|charge| Some((charge, DebitState::from_charge(&charge.status)?)));
+    for (charge, state) in reported {
+        let seen = Observation {
+            charge_id: &charge.id,
+            amount_cents: charge.amount,
+            state,
+            started_at: DateTime::from_timestamp(charge.created, 0).unwrap_or_default(),
+        };
+        observe(invoice.id, &seen).await?;
+    }
+    Ok(())
+}
+
 /// Record money that left the invoice's charges, each as its own negative
 /// ledger row with the fee at cost: every succeeded refund, and every lost
 /// dispute, which is how a returned ACH debit arrives.
@@ -362,7 +403,11 @@ async fn record_returns(
     invoice: &MatterInvoice,
     charges: &[billing::stripe::InvoiceCharge],
 ) -> anyhow::Result<()> {
-    for charge in charges {
+    // Nothing can leave a debit that is still clearing or failed.
+    let received = |charge: &&billing::stripe::InvoiceCharge| {
+        !matches!(charge.status.as_str(), "pending" | "failed")
+    };
+    for charge in charges.iter().filter(received) {
         if let Some(dispute) = charge.dispute.as_ref().filter(|dispute| dispute.is_lost()) {
             let fee = dispute.balance_transactions.iter().map(|row| row.fee).sum();
             let reason = dispute.reason.clone();
@@ -557,6 +602,31 @@ impl workflows::dbos_engine::invoice_reconciliation::Source for ReconcileSource 
     }
 }
 
+#[async_trait::async_trait]
+impl workflows::dbos_engine::invoice_debit::Source for ReconcileSource {
+    async fn clearing(
+        &self,
+    ) -> Result<
+        Vec<store::invoice_debits::ClearingDebit>,
+        workflows::dbos_engine::invoice_debit::DebitError,
+    > {
+        store::invoice_debits::clearing()
+            .await
+            .map_err(|_| workflows::dbos_engine::invoice_debit::DebitError)
+    }
+
+    async fn advance(
+        &self,
+        debit: &store::invoice_debits::ClearingDebit,
+    ) -> Option<store::invoice_debits::DebitState> {
+        use workflows::dbos_engine::invoice_reconciliation::Source as _;
+        if !self.refresh(debit.project_id, debit.invoice_id).await {
+            return None;
+        }
+        store::invoice_debits::state(&debit.charge_id).await.ok()?
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -669,6 +739,12 @@ mod tests {
         assert_eq!(
             matching_invoice(&event, "acct_sample", false),
             Ok(InvoiceRef::Ignored)
+        );
+        event["type"] = Value::from("charge.pending");
+        event["data"]["object"] = serde_json::json!({"id": "py_sample", "customer": "cus_sample"});
+        assert_eq!(
+            matching_invoice(&event, "acct_sample", false),
+            Ok(InvoiceRef::Customer("cus_sample"))
         );
         event["type"] = Value::from("customer.created");
         event["data"]["object"] = serde_json::json!({"id": "cus_sample"});
@@ -1453,6 +1529,205 @@ mod tests {
         .await;
     }
 
+    /// The Firm's Operating key, so a refresh reaches the loopback Stripe stand-in.
+    async fn store_operating_key(
+        db: &store::application_store::ApplicationStore,
+        firm: uuid::Uuid,
+        kms: &dyn cloud::RuntimeKms,
+    ) {
+        let dri = store::firms::memberships_for_firm(db, firm)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|row| row.is_dri && row.membership == store::firms::FirmMembership::Admin)
+            .unwrap();
+        store::firm_secrets::put(
+            db,
+            store::firm_secrets::SecretPutRequest {
+                actor_role: store::persons::Role::Admin,
+                actor_person_id: Some(dri.person_id),
+                firm_id: firm,
+                provider: store::firm_secrets::IntegrationProvider::Stripe,
+                kind: store::firm_secrets::IntegrationSecretKind::stripe(
+                    model::stripe_keys::Account::Operating,
+                    model::stripe_keys::KeyKind::Secret,
+                ),
+                value: "sk_test_synthetic",
+            },
+            kms,
+        )
+        .await
+        .unwrap();
+    }
+
+    /// A $25.00 draft on the Operating account, billed to `person`.
+    async fn operating_draft(
+        project: uuid::Uuid,
+        firm: uuid::Uuid,
+        person: uuid::Uuid,
+        external_id: &str,
+    ) -> MatterInvoice {
+        let today = Utc::now().date_naive();
+        let plan = matter_invoices::DraftPlan {
+            project_id: project,
+            request_id: uuid::Uuid::now_v7(),
+            reference: format!("Draft {external_id}"),
+            amount_cents: 2_500,
+            currency: "USD".into(),
+            issued_on: today,
+            due_on: today,
+            memo: None,
+            composition: serde_json::json!({}),
+            destination: "operating",
+            trust_state: None,
+            stripe_account_id: "acct_sample".into(),
+            destination_approval_id: None,
+            billed_person_id: person,
+            created_by: person,
+        };
+        let pending = matter_invoices::insert_pending_operating(
+            &plan,
+            firm,
+            store::invoice_destinations::EARNED_WORK,
+            "digest",
+        )
+        .await
+        .unwrap();
+        matter_invoices::attach_stripe(project, pending.id, external_id)
+            .await
+            .unwrap()
+    }
+
+    /// Stripe's whole answer about `in_debit` while its one charge has this status.
+    async fn stripe_shows(server: &wiremock::MockServer, charge: &str, status: &str) {
+        let paid = status == "succeeded";
+        let page = |row| serde_json::json!({"data": [row], "has_more": false});
+        server.reset().await;
+        for (path, body) in [
+            ("/v1/account", serde_json::json!({"id": "acct_sample"})),
+            (
+                "/v1/invoices/in_debit",
+                serde_json::json!({
+                    "id": "in_debit", "livemode": false, "currency": "usd", "total": 2_500,
+                    "status": if paid { "paid" } else { "open" },
+                    "amount_paid": if paid { 2_500 } else { 0 }
+                }),
+            ),
+            (
+                "/v1/invoice_payments",
+                page(serde_json::json!({
+                    "id": "inpay_debit", "invoice": "in_debit", "livemode": false,
+                    "currency": "usd", "payment": {"payment_intent": "pi_debit"},
+                    "status": if paid { "paid" } else { "open" },
+                    "amount_paid": paid.then_some(2_500),
+                    "status_transitions": {"paid_at": paid.then_some(1_700_400_000)}
+                })),
+            ),
+            (
+                "/v1/charges",
+                page(serde_json::json!({
+                    "id": charge, "payment_intent": "pi_debit", "livemode": false,
+                    "amount": 2_500, "created": 1_700_000_000, "status": status
+                })),
+            ),
+            (
+                "/v1/refunds",
+                serde_json::json!({"data": [], "has_more": false}),
+            ),
+            (
+                "/v1/events",
+                serde_json::json!({"data": [], "has_more": false}),
+            ),
+        ] {
+            wiremock::Mock::given(wiremock::matchers::method("GET"))
+                .and(wiremock::matchers::path(path))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(body))
+                .mount(server)
+                .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bank_debit_is_processing_until_dbos_sees_it_fail_or_clear() {
+        use store::invoice_debits::{clearing, DebitState};
+        use workflows::dbos_engine::invoice_debit::Source as DebitSource;
+        let _guard = STRIPE_ENV.lock().await;
+        store::test_support::with_postgres(async {
+            let server = wiremock::MockServer::start().await;
+            let _base = crate::test_support::ScopedEnv::set(&[
+                ("NAVIGATOR_ENVIRONMENT", "dev"),
+                ("NAVIGATOR_STRIPE_API_BASE", &server.uri()),
+            ]);
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (project, firm) = seeded_firm(&db, "stripe clearing debit").await;
+            let owned = test_webhook_secret();
+            let state = state_with_webhook_secret(db.clone(), firm, &owned).await;
+            store_operating_key(&db, firm, state.runtime_kms.as_ref()).await;
+            let payer = store::persons::NewPerson::new("Debit Payer", "debit-payer@example.com");
+            let payer = store::persons::create(&db, &payer).await.unwrap().id;
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            store::stripe_customers::lock_identity(&pg, firm, "acct_sample", payer)
+                .await
+                .unwrap()
+                .save("cus_Payer")
+                .await
+                .unwrap();
+            let invoice = operating_draft(project.id, firm, payer, "in_debit").await;
+            matter_invoices::set_status(project.id, invoice.id, Status::Sent, None)
+                .await
+                .unwrap();
+
+            let pending = serde_json::to_vec(&serde_json::json!({
+                "type": "charge.pending", "account": null, "livemode": livemode(),
+                "data": {"object": {"id": "py_one", "customer": "cus_Payer"}}
+            }))
+            .unwrap();
+            let notify = || async {
+                let signature = sign(&owned, &pending, Utc::now().timestamp());
+                post(&state, firm, "acct_sample", &pending, Some(&signature)).await
+            };
+            let ledger = || async {
+                let row = matter_invoices::find(project.id, invoice.id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                (row.status, row.processing_cents(), row.amount_paid_cents)
+            };
+            let source = ReconcileSource(state.clone());
+
+            // Stripe redelivers the event when the invoice could not be read.
+            assert_eq!(notify().await, StatusCode::SERVICE_UNAVAILABLE);
+
+            stripe_shows(&server, "py_one", "pending").await;
+            assert_eq!(notify().await, StatusCode::NO_CONTENT);
+            assert_eq!(ledger().await, (Status::Sent, 2_500, 0));
+            let first = DebitSource::clearing(&source).await.unwrap().remove(0);
+            assert_eq!(first.charge_id, "py_one");
+            assert_eq!(source.advance(&first).await, Some(DebitState::Clearing));
+
+            stripe_shows(&server, "py_one", "failed").await;
+            assert_eq!(source.advance(&first).await, Some(DebitState::Failed));
+            assert_eq!(ledger().await, (Status::Sent, 0, 0));
+
+            stripe_shows(&server, "py_two", "pending").await;
+            assert_eq!(notify().await, StatusCode::NO_CONTENT);
+            let retry = clearing().await.unwrap().remove(0);
+            assert_eq!(retry.charge_id, "py_two");
+            server.reset().await;
+            assert_eq!(source.advance(&retry).await, None);
+            assert_eq!(ledger().await, (Status::Sent, 2_500, 0));
+
+            stripe_shows(&server, "py_two", "succeeded").await;
+            assert_eq!(source.advance(&retry).await, Some(DebitState::Cleared));
+            assert_eq!(ledger().await, (Status::Paid, 0, 2_500));
+            assert!(clearing().await.unwrap().is_empty());
+
+            // Nothing is left for this Customer to pay.
+            assert_eq!(notify().await, StatusCode::NO_CONTENT);
+        })
+        .await;
+    }
+
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn a_draft_deleted_in_stripe_is_released_and_a_vanished_sent_invoice_is_an_error() {
@@ -1496,30 +1771,8 @@ mod tests {
             }
             let db = store::application_store::ApplicationStore::uninitialized();
             let (project, firm) = seeded_firm(&db, "stripe deleted draft").await;
-            let dri = store::firms::memberships_for_firm(&db, firm)
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|row| row.is_dri && row.membership == store::firms::FirmMembership::Admin)
-                .unwrap();
             let kms = cloud::FakeKms::new("stripe-deleted-draft");
-            store::firm_secrets::put(
-                &db,
-                store::firm_secrets::SecretPutRequest {
-                    actor_role: store::persons::Role::Admin,
-                    actor_person_id: Some(dri.person_id),
-                    firm_id: firm,
-                    provider: store::firm_secrets::IntegrationProvider::Stripe,
-                    kind: store::firm_secrets::IntegrationSecretKind::stripe(
-                        model::stripe_keys::Account::Operating,
-                        model::stripe_keys::KeyKind::Secret,
-                    ),
-                    value: "sk_test_synthetic",
-                },
-                &kms,
-            )
-            .await
-            .unwrap();
+            store_operating_key(&db, firm, &kms).await;
             let lawyer = store::persons::create(
                 &db,
                 &store::persons::NewPerson::new(
@@ -1530,37 +1783,7 @@ mod tests {
             .await
             .unwrap()
             .id;
-            let draft = |external_id: &'static str| async move {
-                let today = Utc::now().date_naive();
-                let plan = matter_invoices::DraftPlan {
-                    project_id: project.id,
-                    request_id: uuid::Uuid::now_v7(),
-                    reference: format!("Draft {external_id}"),
-                    amount_cents: 2_500,
-                    currency: "USD".into(),
-                    issued_on: today,
-                    due_on: today,
-                    memo: None,
-                    composition: serde_json::json!({}),
-                    destination: "operating",
-                    trust_state: None,
-                    stripe_account_id: "acct_sample".into(),
-                    destination_approval_id: None,
-                    billed_person_id: lawyer,
-                    created_by: lawyer,
-                };
-                let pending = matter_invoices::insert_pending_operating(
-                    &plan,
-                    firm,
-                    store::invoice_destinations::EARNED_WORK,
-                    "digest",
-                )
-                .await
-                .unwrap();
-                matter_invoices::attach_stripe(project.id, pending.id, external_id)
-                    .await
-                    .unwrap()
-            };
+            let draft = |external_id| operating_draft(project.id, firm, lawyer, external_id);
 
             let gone = draft("in_gone").await;
             refresh(&db, &kms, &gone).await.unwrap();

@@ -520,6 +520,7 @@ pub(crate) fn InvoiceCard(row: crate::portal_project_detail::InvoiceView) -> Ele
     let tone = match row.status.as_str() {
         "Paid" => " status-chip--paid",
         "Due" => " status-chip--due",
+        "Processing" => " status-chip--processing",
         _ => "",
     };
     rsx! {

@@ -28,6 +28,7 @@ fn only_an_open_invoice_has_a_balance_due() {
         amount_cents: 10_000,
         amount_paid_cents: paid,
         carried_payment_cents: 0,
+        clearing_cents: 0,
         replacement_state: None,
         currency: "USD".into(),
         issued_on: None,

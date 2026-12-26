@@ -176,7 +176,7 @@ The link points to that exact Document revision. Project Cost receipts retain th
 
 Stripe notifications at `/webhook/stripe/{firm}/{account}` refresh the Firm's invoices from their authenticated provider
 account. Point each account's Stripe webhook destination there for the `invoice.*`, `invoice_payment.paid`,
-`charge.refunded`, `refund.*`, and `charge.dispute.*` events, then store its signing secret with
+`charge.pending`, `charge.refunded`, `refund.*`, and `charge.dispute.*` events, then store its signing secret with
 `navigator site firm secret set --kind webhook`. A bank can return an ACH debit after the missed-event check stops
 reading a paid invoice, so the dispute events are required. A draft deleted in Stripe before it was sent becomes void in
 Navigator, and its Time Entries and Project Costs return to unbilled.
@@ -184,6 +184,15 @@ Navigator, and its Time Entries and Project Costs return to unbilled.
 An hourly missed-event check reads every provider-bound open invoice and every recently updated one from Stripe, as
 Refresh from Stripe does, so a payment, a send, or a draft deleted in Stripe shows within the hour. It runs unless
 `NAVIGATOR_DBOS_STRIPE_INVOICE_RECONCILIATION_ENABLED=false`.
+
+## A bank debit that is still clearing
+
+Stripe keeps an invoice open until its bank debit clears, which can take four business days or more. Navigator records
+the pending charge as an [Invoice Debit](glossary/invoice-debit.md), and the invoice card reads **Processing** with the
+amount. `charge.pending` shows it at once; without that event the hourly check finds it.
+
+The DBOS workflow `InvoiceDebit` reads each clearing debit from Stripe every fifteen minutes. A cleared debit is
+recorded as a payment. A failed debit returns the card to **Due**. The hourly check's switch covers this workflow too.
 
 ## Link existing Stripe charges to time and costs
 
@@ -219,7 +228,7 @@ resources below; grant each one the access shown and leave every other resource 
 - **Invoice items: Write.** `POST /v1/invoiceitems` adds the lines of a draft.
 - **Promotion codes: Read.** `GET /v1/promotion_codes` resolves a discount code named on a draft.
 - **Events: Read.** `GET /v1/events` finds the `invoice.sent` event before a send is retried or shown to the client.
-- **Charges: Read.** `GET /v1/charges` reads the charges on a paid invoice and the charge that paid a credit top-up.
+- **Charges: Read.** `GET /v1/charges` reads the charges on an invoice and the charge that paid a credit top-up.
 - **Disputes: Read.** Expanded on each charge, to hold an invoice whose charge is contested.
 - **Refunds: Read.** `GET /v1/refunds` records a refund on the ledger.
 - **Balance transactions: Read.** Expanded on refunds and on a top-up's charge, to read Stripe's processing fee at cost.

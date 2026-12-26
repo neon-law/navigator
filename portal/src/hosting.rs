@@ -1049,6 +1049,15 @@ async fn dbos_schedules(
     } else {
         None
     };
+    // One switch covers every read of open Stripe invoices: the hourly check and the clearing debits.
+    let stripe_invoices = dbos_engine::invoice_reconciliation::enabled(
+        lookup(dbos_engine::invoice_reconciliation::ENABLED_ENV).as_deref(),
+    )
+    .then(|| {
+        Arc::new(crate::stripe_invoice_webhook::ReconcileSource(
+            rt.state.clone(),
+        ))
+    });
     let relationship_graph = workflows::dbos_engine::relationship_graph::enabled(lookup)
         .context("read NAVIGATOR_DBOS_RELATIONSHIP_GRAPH_ENABLED")?
         .then(|| {
@@ -1113,14 +1122,11 @@ async fn dbos_schedules(
                 base_url: rt.state.canonical_host.host().map(str::to_owned),
             }) as Arc<dyn dbos_engine::project_calendar::Source>
         }),
-        stripe_invoice_reconciliation: dbos_engine::invoice_reconciliation::enabled(
-            lookup(dbos_engine::invoice_reconciliation::ENABLED_ENV).as_deref(),
-        )
-        .then(|| {
-            Arc::new(crate::stripe_invoice_webhook::ReconcileSource(
-                rt.state.clone(),
-            )) as Arc<dyn dbos_engine::invoice_reconciliation::Source>
-        }),
+        stripe_invoice_reconciliation: stripe_invoices
+            .clone()
+            .map(|source| source as Arc<dyn dbos_engine::invoice_reconciliation::Source>),
+        invoice_debit: stripe_invoices
+            .map(|source| source as Arc<dyn dbos_engine::invoice_debit::Source>),
         purchase_activation,
         relationship_graph,
         ceo_digest: ceo_digest_schedule(rt, lookup).await?,

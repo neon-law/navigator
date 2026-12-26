@@ -113,7 +113,11 @@ pub(crate) async fn invoice_views(
         .map(|invoice| {
             let lookup = lookup.as_ref();
             async move {
+                let (paid, processing) = (invoice.amount_paid_cents, invoice.processing_cents());
+                let remaining = invoice.balance_due_cents() - processing;
                 let status = match invoice.status {
+                    // A bank debit covers the balance and has yet to clear: nothing is left to pay.
+                    Status::Sent if processing > 0 && remaining == 0 => "Processing",
                     Status::Sent => "Due",
                     Status::Paid => "Paid",
                     Status::Void => "Void",
@@ -126,13 +130,20 @@ pub(crate) async fn invoice_views(
                 let money = |cents: i64| {
                     crate::firm_expenses::format_expense(i128::from(cents), &invoice.currency)
                 };
-                let (paid, remaining) = (invoice.amount_paid_cents, invoice.balance_due_cents());
-                let balance =
-                    if paid > 0 && remaining > 0 && (!client_lens || payments_shared(id).await?) {
-                        format!("{} paid · {} remaining", money(paid), money(remaining))
-                    } else {
-                        String::new()
-                    };
+                let open = processing > 0 || remaining > 0;
+                // The paid and remaining amounts would both give away a payment the client is not shown.
+                let shared = paid == 0 || !client_lens || payments_shared(id).await?;
+                let mut parts = Vec::new();
+                if open && paid > 0 && shared {
+                    parts.push(format!("{} paid", money(paid)));
+                }
+                if processing > 0 {
+                    parts.push(format!("{} processing", money(processing)));
+                }
+                if remaining > 0 && shared && !parts.is_empty() {
+                    parts.push(format!("{} remaining", money(remaining)));
+                }
+                let balance = parts.join(" · ");
                 let mut view = InvoiceView {
                     reference: invoice.reference.clone(),
                     amount: money(invoice.amount_cents),
@@ -2128,6 +2139,7 @@ mod tests {
     /// A partly paid invoice tells the client what is paid and what remains. A payment the lawyer kept internal
     /// withholds the figures from the client and leaves them for the lawyer.
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn a_partly_paid_invoice_names_its_balance_unless_a_payment_is_internal() {
         use crate::people::ViewerRole;
         use store::matter_invoices::{
@@ -2141,11 +2153,15 @@ mod tests {
             let db = uninitialized_store();
             let (firm, _) = seed_firm_with_new_brand(&db, "invoice-balance").await;
             let project = seed_project_on_firm(&db, Some(firm), "Invoice balance").await;
-            for (reference, payment) in [
-                ("untouched", None),
-                ("partial", Some((40_000, true))),
-                ("internal", Some((40_000, false))),
-                ("settled", Some((111_100, true))),
+            for (reference, payment, debit) in [
+                ("untouched", None, None),
+                ("partial", Some((40_000, true)), None),
+                ("internal", Some((40_000, false)), None),
+                ("settled", Some((111_100, true)), None),
+                ("clearing", None, Some(111_100)),
+                ("part clearing", Some((40_000, true)), Some(20_000)),
+                ("rest clearing", Some((40_000, false)), Some(71_100)),
+                ("internal part", Some((40_000, false)), Some(20_000)),
             ] {
                 let input = NewRecord {
                     source: Source::Check,
@@ -2176,11 +2192,23 @@ mod tests {
                         .await
                         .unwrap();
                 }
+                if let Some(amount_cents) = debit {
+                    let seen = store::invoice_debits::Observation {
+                        charge_id: &format!("py_{}", reference.replace(' ', "_")),
+                        amount_cents,
+                        state: store::invoice_debits::DebitState::Clearing,
+                        started_at: chrono::Utc::now(),
+                    };
+                    store::invoice_debits::observe(invoice.id, &seen)
+                        .await
+                        .unwrap();
+                }
             }
             let shown = "$400.00 paid · $711.00 remaining";
-            for (role, client_lens, internal) in [
-                (ViewerRole::Client, true, ""),
-                (ViewerRole::Lawyer, false, shown),
+            let rest = "$400.00 paid · $711.00 processing";
+            for (role, client_lens, internal, rest) in [
+                (ViewerRole::Client, true, "", "$711.00 processing"),
+                (ViewerRole::Lawyer, false, shown, rest),
             ] {
                 let views = crate::workspace_agenda::server_harness::serve(
                     role,
@@ -2191,16 +2219,30 @@ mod tests {
                 )
                 .await
                 .unwrap();
-                for (reference, balance) in [
-                    ("untouched", ""),
-                    ("partial", shown),
-                    ("internal", internal),
-                    ("settled", ""),
+                let part = "$400.00 paid · $200.00 processing · $511.00 remaining";
+                for (reference, status, balance) in [
+                    ("untouched", "Due", ""),
+                    ("partial", "Due", shown),
+                    ("internal", "Due", internal),
+                    ("settled", "Paid", ""),
+                    ("clearing", "Processing", "$1,111.00 processing"),
+                    ("part clearing", "Due", part),
+                    ("rest clearing", "Processing", rest),
+                    (
+                        "internal part",
+                        "Due",
+                        if client_lens {
+                            "$200.00 processing"
+                        } else {
+                            part
+                        },
+                    ),
                 ] {
                     let view = views
                         .iter()
                         .find(|view| view.reference == reference)
                         .unwrap();
+                    assert_eq!(view.status, status, "{reference}");
                     assert_eq!(
                         view.balance, balance,
                         "{reference}, client lens {client_lens}"
