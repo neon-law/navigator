@@ -28,8 +28,8 @@ pub struct ParticipationRow {
     /// The firm's own name for this person's role on the matter, when it typed one.
     #[serde(default)]
     pub role_label: Option<String>,
-    /// A same-origin avatar route when the person has an image; the stored
-    /// object key never crosses the server/client view boundary.
+    /// The authorized avatar route or a public firm portrait. Stored object
+    /// keys stay on the server.
     pub avatar_url: Option<String>,
 }
 
@@ -58,7 +58,16 @@ pub(crate) fn to_participation_rows(
                 avatar_url: p
                     .profile_image_url
                     .as_ref()
-                    .map(|_| format!("/app/people/{}/avatar", p.id)),
+                    .map(|_| format!("/app/people/{}/avatar", p.id))
+                    .or_else(|| {
+                        if !p.email.eq_ignore_ascii_case("nick@neonlaw.com") {
+                            return None;
+                        }
+                        views::assets::GUIEB_SHOOK_WEBSITE_ASSETS
+                            .iter()
+                            .find(|key| key.ends_with("/portraits/nick-shook-square.jpg"))
+                            .map(|key| views::assets::asset_url(key))
+                    }),
             })
         })
         .collect()
@@ -389,7 +398,7 @@ mod tests {
                 participation(person_id),
                 participation(uuid::Uuid::now_v7()),
             ],
-            &[person],
+            std::slice::from_ref(&person),
         );
 
         assert_eq!(rows.len(), 1);
@@ -403,6 +412,20 @@ mod tests {
             rows[0].avatar_url.as_deref(),
             Some(format!("/app/people/{person_id}/avatar").as_str())
         );
+
+        let mut person = person;
+        person.email = "nick@neonlaw.com".into();
+        person.profile_image_url = None;
+        let rows =
+            to_participation_rows(&[participation(person_id)], std::slice::from_ref(&person));
+        assert!(rows[0]
+            .avatar_url
+            .as_deref()
+            .is_some_and(|url| url.ends_with("/portraits/nick-shook-square.jpg")));
+
+        person.email = "another@example.test".into();
+        let rows = to_participation_rows(&[participation(person_id)], &[person]);
+        assert_eq!(rows[0].avatar_url, None);
     }
 
     #[test]

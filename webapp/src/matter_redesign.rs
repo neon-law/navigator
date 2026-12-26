@@ -1,8 +1,8 @@
 //! The matter page in the redesign's markup (the prototype's `matterView` and `matterOverview` in
 //! `navigator/v1/app.js`): the header with its crumb, title, actions, stage bar and tabs, and the Overview body.
 //!
-//! Every value comes from the same [`LawyerDetailView`] the workbench has always loaded; only the markup changed.
-//! The write controls stay plain forms, so the page works without JavaScript.
+//! The workbench supplies matter and participation data through [`LawyerDetailView`]. The Team contact pop-ups
+//! use native browser controls, and the workbench write controls use plain forms.
 use chrono::NaiveDate;
 use dioxus::prelude::*;
 
@@ -552,24 +552,49 @@ fn team_card(view: &LawyerDetailView) -> Element {
         div { class: "card",
             div { class: "card-head", h2 { "Team" } div { class: "right", a { class: "link", href: "{participants}", "Participants" } } }
             if people.is_empty() { div { class: "empty", "No one is on this matter yet." } }
-            ul { class: "feed",
+            ul { class: "feed matter-team",
                 for p in people {
-                    li {
-                        span { class: "avatar", "{initials(&p.person_name)}" }
-                        div {
-                            b { "{p.person_name}" }
-                            div { class: "meta",
-                                {role_label(&RoleOnMatter {
-                                    lead: p.is_lawyer_dri,
-                                    primary: p.is_client_dri,
-                                    participation: &p.participation,
-                                    tier: &p.person_role,
-                                    label: p.role_label.as_deref(),
-                                    clients,
-                                })}
-                            }
-                        }
-                    }
+                    {team_contact(p, clients)}
+                }
+            }
+        }
+    }
+}
+
+fn team_contact(
+    p: &crate::lawyer_project_participation::ParticipationRow,
+    clients: usize,
+) -> Element {
+    let contact = format!("matter-contact-{}", p.id);
+    let role = role_label(&RoleOnMatter {
+        lead: p.is_lawyer_dri,
+        primary: p.is_client_dri,
+        participation: &p.participation,
+        tier: &p.person_role,
+        label: p.role_label.as_deref(),
+        clients,
+    });
+    let email = p.person_email.trim();
+    rsx! {
+        li {
+            button { class: "matter-team-contact", r#type: "button", "popovertarget": "{contact}", "aria-haspopup": "dialog",
+                if let Some(src) = &p.avatar_url {
+                    img { class: "avatar", src: "{src}", alt: "", width: "28", height: "28" }
+                } else {
+                    span { class: "avatar", "aria-hidden": "true", "{initials(&p.person_name)}" }
+                }
+                span { b { "{p.person_name}" } span { class: "meta", "{role}" } }
+            }
+            div { class: "matter-team-popover", id: "{contact}", "popover": "auto", role: "dialog", "aria-labelledby": "{contact}-name",
+                div { class: "matter-team-popover-heading",
+                    b { id: "{contact}-name", "{p.person_name}" }
+                    button { class: "btn sm", r#type: "button", "popovertarget": "{contact}", "popovertargetaction": "hide", "aria-label": "Close contact", "Close" }
+                }
+                div { class: "meta", "{role}" }
+                if email.is_empty() {
+                    p { "No email address on file." }
+                } else {
+                    p { a { class: "link", href: "mailto:{email}", "{email}" } }
                 }
             }
         }
@@ -656,7 +681,7 @@ fn billing_card(view: &LawyerDetailView) -> Element {
     }
 }
 
-/// The Overview tab's two columns: key dates, Upcoming and the description on the left; details, team and billing
+/// The Overview tab's two columns: description, key dates and Upcoming on the left; details, team and billing
 /// on the right. The page's own extras (stage history, testimonial, closing note) follow in `extras`.
 pub fn overview(view: &LawyerDetailView, extras: Element) -> Element {
     let today = parse_day(&view.today).unwrap_or_else(|| chrono::Utc::now().date_naive());
@@ -667,14 +692,14 @@ pub fn overview(view: &LawyerDetailView, extras: Element) -> Element {
     rsx! {
         div { class: "two",
             div { class: "stack",
-                {key_dates(view, today)}
-                {upcoming_card(view, today)}
                 if let Some(description) = description {
                     div { class: "card",
                         div { class: "card-head", h2 { "About this matter" } }
                         p { class: "card-body", style: "white-space:pre-wrap;overflow-wrap:anywhere;margin:0", "{description}" }
                     }
                 }
+                {key_dates(view, today)}
+                {upcoming_card(view, today)}
                 {extras}
             }
             div { class: "stack",
@@ -1614,7 +1639,10 @@ mod tests {
     /// details with the calendar and Slack, the team by role, and billing with trust.
     #[test]
     fn the_overview_shows_each_card_from_the_matter() {
-        let view = busy_matter();
+        let mut view = busy_matter();
+        view.participations[1].id = "lead".into();
+        view.participations[1].avatar_url = Some("/app/people/abc/avatar".into());
+        view.participations[1].person_email = "nora@example.test".into();
         let html = dioxus_ssr::render_element(overview(&view, rsx! { p { "Extra card" } }));
         for expected in [
             "Overdue answer",
@@ -1639,9 +1667,18 @@ mod tests {
             "more on Deadlines",
             "Extra card",
             r#"title="Nora Lead""#,
+            r#"src="/app/people/abc/avatar""#,
+            r#"popovertarget="matter-contact-lead""#,
+            r#"id="matter-contact-lead""#,
+            r#"href="mailto:nora@example.test""#,
+            "No email address on file.",
+            ">PR</span>",
         ] {
             assert!(html.contains(expected), "{expected}: {html}");
         }
+        let description = html.find("About this matter").expect("description heading");
+        let upcoming = html.find("Upcoming").expect("upcoming heading");
+        assert!(description < upcoming);
         assert!(
             !html.contains("guiebshook.com"),
             "the brand reads by name, not host: {html}"
@@ -1669,6 +1706,7 @@ mod tests {
             html.contains("Jurisdiction") && html.contains("Not set"),
             "{html}"
         );
+        assert!(!html.contains("About this matter"), "{html}");
     }
 
     #[test]
