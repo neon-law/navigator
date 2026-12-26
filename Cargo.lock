@@ -3200,15 +3200,19 @@ name = "desktop"
 version = "26.12.26"
 dependencies = [
  "anyhow",
+ "axum",
  "chrono",
  "dioxus",
  "dioxus-ssr",
+ "http-range-header",
  "percent-encoding",
  "rustix",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-util",
+ "uuid",
 ]
 
 [[package]]

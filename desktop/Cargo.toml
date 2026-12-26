@@ -19,9 +19,13 @@ serde_json.workspace = true
 # Only macOS builds the window, so Linux never links a system web view.
 [target.'cfg(target_os = "macos")'.dependencies]
 anyhow.workspace = true
+axum.workspace = true
 dioxus = { version = "0.7.9", default-features = false, features = ["desktop", "hooks", "html", "launch", "macro", "signals"] }
+http-range-header = "0.4"
 percent-encoding.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["fs", "io-util", "sync"] }
+tokio-util = { version = "0.7", features = ["io"] }
+uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

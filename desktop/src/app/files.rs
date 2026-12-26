@@ -1,58 +1,15 @@
 //! The macOS Files pane and its read-only Project file previews.
 
-use std::ffi::OsStr;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use desktop::files::{home_label, Entry, Preview as Contents, Workspace};
-use dioxus::desktop::wry::http::{header, Request, Response, StatusCode};
-use dioxus::desktop::wry::RequestAsyncResponder;
+use desktop::files::{home_label, Entry, MediaKind, Preview as Contents, Workspace};
 use dioxus::prelude::*;
-use percent_encoding::{percent_decode_str, percent_encode, NON_ALPHANUMERIC};
 
-/// The scheme PDF frames load from. Dioxus refuses frames on its own scheme.
-pub(super) const PDF_SCHEME: &str = "navigator-pdf";
+use super::media::MediaSource;
 
 fn workspace_root() -> Option<PathBuf> {
     std::env::home_dir().map(|home| home.join("Navigator"))
-}
-
-fn pdf_url(path: &Path) -> String {
-    let path = percent_encode(path.as_os_str().as_bytes(), NON_ALPHANUMERIC);
-    format!("{PDF_SCHEME}://file/{path}")
-}
-
-fn pdf_path(url_path: &str) -> PathBuf {
-    let bytes: Vec<u8> = percent_decode_str(url_path.trim_start_matches('/')).collect();
-    PathBuf::from(OsStr::from_bytes(&bytes))
-}
-
-/// Answer a PDF frame with a file the Files pane can show.
-pub(super) fn serve_pdf(request: &Request<Vec<u8>>, responder: RequestAsyncResponder) {
-    let path = pdf_path(request.uri().path());
-    std::thread::spawn(move || {
-        let bytes = workspace_root()
-            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-            .and_then(|root| Workspace::open(&root)?.pdf(&path));
-        let (status, kind, body) = match bytes {
-            Ok(bytes) => (StatusCode::OK, "application/pdf", bytes),
-            Err(error) => (
-                StatusCode::NOT_FOUND,
-                "text/plain; charset=utf-8",
-                error.to_string().into_bytes(),
-            ),
-        };
-        let mut response = Response::new(body);
-        *response.status_mut() = status;
-        let headers = response.headers_mut();
-        headers.insert(header::CONTENT_TYPE, header::HeaderValue::from_static(kind));
-        headers.insert(
-            header::CACHE_CONTROL,
-            header::HeaderValue::from_static("no-store"),
-        );
-        responder.respond(response);
-    });
 }
 
 #[component]
@@ -66,13 +23,17 @@ pub(super) fn Browse() -> Element {
         let root = root.clone();
         async move {
             let root = root.ok_or("This account has no home folder.")?;
-            read_disk(move || Workspace::open(&root)).await
+            let opened = read_disk(move || Workspace::open(&root)).await?;
+            let media = MediaSource::start(opened.clone())
+                .await
+                .map_err(|error| error.to_string());
+            Ok::<_, String>((opened, media))
         }
     });
 
     rsx! {
         match &*workspace.read() {
-            Some(Ok(opened)) => rsx! { Browser { workspace: opened.clone(), label } },
+            Some(Ok((opened, media))) => rsx! { Browser { workspace: opened.clone(), media: media.clone(), label } },
             Some(Err(error)) => rsx! {
                 div { class: "panel-message", role: "status",
                     h2 { "Workspace unavailable" }
@@ -88,10 +49,15 @@ pub(super) fn Browse() -> Element {
 }
 
 #[component]
-fn Browser(workspace: Workspace, label: Option<String>) -> Element {
+fn Browser(
+    workspace: Workspace,
+    media: Result<MediaSource, String>,
+    label: Option<String>,
+) -> Element {
     let selected = use_signal(|| None::<PathBuf>);
     let mut refresh = use_signal(|| 0_u64);
     use_context_provider(|| workspace);
+    let _ = use_context_provider(|| media);
     rsx! {
         div { class: "workbench",
             aside { class: "sidebar",
@@ -108,7 +74,7 @@ fn Browser(workspace: Workspace, label: Option<String>) -> Element {
                 } else {
                     div { class: "panel-message",
                         h2 { "Select a file" }
-                        p { "Open a folder in the sidebar to preview its text files and PDFs." }
+                        p { "Preview PDFs, videos and text files from the sidebar." }
                     }
                 }
             }
@@ -198,8 +164,8 @@ fn Preview(path: PathBuf) -> Element {
         div { class: "editor-tab", title: "{title}", "{filename}" }
         div { class: "editor-path", "{title}" }
         match &*contents.read() {
-            Some(Ok(Contents::Pdf)) => rsx! {
-                iframe { class: "pdf", src: pdf_url(&path), title: "{filename}" }
+            Some(Ok(Contents::Media(kind))) => rsx! {
+                MediaPreview { path: path.clone(), kind: *kind, filename: filename.to_string() }
             },
             Some(Ok(Contents::Text(source))) => {
                 let numbers = (1..=source.split('\n').count()).map(|line| line.to_string()).collect::<Vec<_>>().join("\n");
@@ -216,6 +182,29 @@ fn Preview(path: PathBuf) -> Element {
     }
 }
 
+#[component]
+fn MediaPreview(path: PathBuf, kind: MediaKind, filename: String) -> Element {
+    let source = use_context::<Result<MediaSource, String>>();
+    let mut failed = use_signal(|| false);
+    let url = match source {
+        Ok(source) => source.url(&path),
+        Err(error) => return rsx! { p { class: "panel-message", role: "status", "{error}" } },
+    };
+    rsx! {
+        if kind == MediaKind::Pdf {
+            // WebKit loads the PDF as a media resource within the Files pane.
+            embed { class: "media-preview", src: url, r#type: "application/pdf", aria_label: "{filename}" }
+        } else if failed() {
+            p { class: "panel-message", role: "status", "This video could not be played." }
+        } else {
+            video {
+                class: "media-preview", src: url, aria_label: "{filename}", controls: true,
+                preload: "metadata", onerror: move |_| failed.set(true),
+            }
+        }
+    }
+}
+
 async fn read_disk<T: Send + 'static>(
     read: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> Result<T, String> {
@@ -223,19 +212,4 @@ async fn read_disk<T: Send + 'static>(
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_pdf_address_keeps_the_exact_path() {
-        for name in ["a b (c) #1?.pdf", "50%25.pdf", "é.pdf"] {
-            let path = Path::new("sample/documents").join(name);
-            let url: dioxus::desktop::wry::http::Uri = pdf_url(&path).parse().unwrap();
-            assert_eq!(url.query(), None);
-            assert_eq!(pdf_path(url.path()), path);
-        }
-    }
 }
