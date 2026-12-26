@@ -520,6 +520,82 @@ fn project_gate_requires_the_same_manifest_format_as_the_format_command() {
     offline_gate_is_clean(gate(dir.path()));
 }
 
+#[test]
+fn fleet_preview_plans_release_repairs_and_keeps_other_findings() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    scaffold(root, "example-project");
+    let (skill, _) = project_scaffold::synced_skill_files()
+        .into_iter()
+        .next()
+        .unwrap();
+    let workflow = project_scaffold::FORGEJO_CD_WORKFLOW;
+    for path in [skill.as_str(), workflow] {
+        fs::write(root.join(path), "# Older release\n").unwrap();
+    }
+    let pin = root.join("navigator.yaml");
+    let previous = fs::read_to_string(&pin)
+        .unwrap()
+        .replacen(FIXTURE_PIN, "1.0.0", 1);
+    fs::write(&pin, previous).unwrap();
+    let commit = || {
+        run_git(root, &["add", "-A"]);
+        run_git(
+            root,
+            &[
+                "-c",
+                "user.name=Synthetic",
+                "-c",
+                "user.email=agent@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "-m",
+                "Fixture",
+            ],
+        );
+    };
+    let preview = || {
+        let mut command = navigator();
+        command.current_dir(root).args([
+            "release",
+            "inspect-tree",
+            "--revision",
+            "HEAD",
+            "--repository-preview",
+        ]);
+        command
+    };
+
+    commit();
+    preview()
+        .assert()
+        .success()
+        .stdout(str::contains(&skill))
+        .stdout(str::contains(workflow));
+    assert_eq!(
+        fs::read_to_string(root.join(&skill)).unwrap(),
+        "# Older release\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join(workflow)).unwrap(),
+        "# Older release\n"
+    );
+
+    fs::write(
+        root.join("unrelated.txt"),
+        "Outside the source-only layout\n",
+    )
+    .unwrap();
+    commit();
+    preview()
+        .assert()
+        .code(1)
+        .stdout(str::contains(&skill))
+        .stderr(str::contains("unrelated.txt"));
+}
+
 /// The fixed shell — see [`write_repository_shell`] — is exactly what
 /// `docs/project-repositories.md#a-repositorys-fixed-shell` documents, and it
 /// passes its own gate.

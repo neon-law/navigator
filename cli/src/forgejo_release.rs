@@ -3,8 +3,8 @@
 mod credential;
 pub use credential::Credential;
 pub(crate) use credential::{
-    approve_git_credential, cached_git_credential, cached_git_http_auth, git_credential_expiry,
-    git_credential_token,
+    approve_git_credential, cached_git_credential, cached_git_http_auth, git_credential,
+    git_credential_expiry, git_credential_token,
 };
 pub use project_scaffold::forgejo_release::release_version;
 

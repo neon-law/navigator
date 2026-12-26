@@ -131,7 +131,7 @@ pub(crate) fn approve_git_credential(
     Ok(())
 }
 
-fn git_credential(root: &str, env: &[(&str, &str)]) -> Result<(String, i64)> {
+pub(crate) fn git_credential(root: &str, env: &[(&str, &str)]) -> Result<(String, i64)> {
     let (token, expiration, _) = read_git_credential(root, env, false, GIT_CREDENTIAL_TIMEOUT)?;
     Ok((token, expiration))
 }

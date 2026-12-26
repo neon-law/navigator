@@ -301,22 +301,42 @@ async fn verify_staging_review(
         source.private && !source.archived,
         "the staging review needs an active private repository"
     );
+    let base = &source.default_branch;
+    let base_ref = format!("refs/heads/{base}");
     let branch = format!("release/{tag}");
-    let head = git_text(
+    let topic = git_text(
         dir,
         &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
     )
-    .or_else(|_| git_text(dir, &["rev-parse", "--verify", &bump::prepared_ref(tag)]))
-    .context("the staging Project must retain its signed release topic")?;
-    git_text(dir, &["verify-commit", &head]).context("verify the staging release signature")?;
-    ensure!(
-        pin_at(dir, &head)? == tag,
-        "the staging topic pins another release"
-    );
-    let review =
-        read_with_backoff(|| forge.find_merged_review(&branch, &source.default_branch, &head))
+    .or_else(|_| git_text(dir, &["rev-parse", "--verify", &bump::prepared_ref(tag)]));
+    let (review, main) = if let Ok(head) = topic {
+        verify_staging_signature(dir, &head, tag)?;
+        let review = read_with_backoff(|| forge.find_merged_review(&branch, base, &head))
             .await?
             .context("a protected staging review must merge before opening the fleet")?;
+        (review, None)
+    } else {
+        let main = remote_ref(dir, &primary, &base_ref)
+            .await?
+            .context("the staging repository has no advertised main commit")?;
+        fetch(dir, &primary, &base_ref).await?;
+        ensure!(
+            pin_at(dir, &main)? == tag,
+            "the staging Project must retain its signed release topic or carry the target release on main"
+        );
+        let review = read_with_backoff(|| forge.merged_review_for_commit(base, &main))
+            .await
+            .context("verify the review that merged staging main")?;
+        let retained_ref = format!("refs/pull/{}/head", review.number);
+        fetch(dir, &primary, &retained_ref).await?;
+        ensure!(
+            remote_ref(dir, &primary, &retained_ref).await?.as_deref()
+                == Some(review.head_sha.as_str()),
+            "staging review head differs from the retained ref"
+        );
+        verify_staging_signature(dir, &review.head_sha, tag)?;
+        (review, Some(main))
+    };
     ensure!(
         read_with_backoff(|| forge.checks(&review, &source.default_branch)).await?,
         "the staging review must pass its required checks before opening the fleet"
@@ -324,12 +344,15 @@ async fn verify_staging_review(
     let merge = read_with_backoff(|| forge.merge_commit(&review))
         .await?
         .context("the staging review has no merge commit")?;
-    fetch(
-        dir,
-        &primary,
-        &format!("refs/heads/{}", source.default_branch),
-    )
-    .await?;
+    if let Some(main) = main {
+        ensure!(
+            main == merge
+                && remote_ref(dir, &primary, &base_ref).await?.as_deref() == Some(main.as_str()),
+            "the staging merge differs from the verified main commit"
+        );
+    } else {
+        fetch(dir, &primary, &base_ref).await?;
+    }
     ensure!(
         pin_at(dir, &merge)? == tag,
         "the staging merge pins another release"
@@ -345,6 +368,15 @@ async fn verify_staging_review(
         digest,
         json!({"review":review,"merge":merge,"deployment":deployment}),
     ))
+}
+
+fn verify_staging_signature(dir: &Path, head: &str, tag: &str) -> Result<()> {
+    git_text(dir, &["verify-commit", head]).context("verify the staging release signature")?;
+    ensure!(
+        pin_at(dir, head)? == tag,
+        "the staging topic pins another release"
+    );
+    Ok(())
 }
 
 /// Why a checkout takes no release: its live Project is closed or archived and
