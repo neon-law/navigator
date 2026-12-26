@@ -27,6 +27,7 @@ use crate::projects::{self, ProjectStoreError};
 
 pub mod filing;
 pub mod mailboxes;
+pub mod notes;
 pub mod work;
 
 pub mod channel {

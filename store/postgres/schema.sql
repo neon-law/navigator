@@ -9342,3 +9342,13 @@ CREATE TABLE project_calendar_snapshot (
     events JSONB NOT NULL CHECK (jsonb_typeof(events) = 'array'),
     synced_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
+
+-- Migration: 20261226200000_inbox_message_note.sql
+CREATE TABLE inbox_message_note (
+    id UUID PRIMARY KEY,
+    message_id UUID NOT NULL REFERENCES message(id),
+    author_person_id UUID NOT NULL REFERENCES person(id),
+    body TEXT NOT NULL CHECK (btrim(body) <> ''),
+    inserted_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX inbox_message_note_message ON inbox_message_note (message_id, inserted_at);

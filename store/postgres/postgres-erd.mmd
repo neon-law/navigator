@@ -1216,6 +1216,13 @@ erDiagram
         int position
         string sha256
     }
+    inbox_message_note {
+        uuid author_person_id
+        string body
+        uuid id
+        datetime inserted_at
+        uuid message_id
+    }
     inbox_triage {
         string disposition
         uuid firm_id
@@ -3103,6 +3110,8 @@ erDiagram
     asset }o--|| inbox_message_asset : references
     firm }o--|| inbox_message_asset : references
     message }o--|| inbox_message_asset : references
+    message }o--|| inbox_message_note : references
+    person }o--|| inbox_message_note : references
     firm }o--|| inbox_triage : references
     message }o--|| inbox_triage : references
     project }o--|| inbox_triage : references
