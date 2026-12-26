@@ -107,6 +107,7 @@ pub mod m059;
 pub mod m060;
 pub mod m061;
 pub mod pages;
+pub mod presentation;
 pub mod project_blueprints;
 pub mod project_manifest;
 pub mod project_skill;
@@ -382,6 +383,7 @@ pub fn description_for_code(code: &str) -> &'static str {
         "S107" => {
             "Court-filing Agent Skills declare their metadata and entry guides describe registration"
         }
+        "S108" => "Presentation frontmatter and slide outline must be valid",
         "S104" => "A file's declared `kind:` must agree with its notation/event structure",
         "N101" => "Notation template must declare a non-empty `title`",
         "N102" => "Notation template must declare a valid `respondent_type`",

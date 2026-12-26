@@ -769,6 +769,7 @@ pub fn skeleton(kind: Kind) -> Option<Skeleton> {
         | Kind::Event
         | Kind::Post
         | Kind::Workshop
+        | Kind::Presentation
         | Kind::Github
         | Kind::Transcript
         | Kind::InboundContract
