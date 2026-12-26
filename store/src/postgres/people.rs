@@ -763,7 +763,6 @@ const MERGE_UNIQUE_LINKS: &[(&str, &[&str])] = &[
     ("person_birth_details", &[]),
     ("person_sign_in", &[]),
     ("client_project_open", &["project_id", "opened_on"]),
-    ("docusign_contact", &["firm_id", "docusign_account_id"]),
 ];
 
 async fn deduplicate_merged_links(

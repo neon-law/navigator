@@ -407,7 +407,7 @@ async fn partial_failure_persists_earlier_links_so_retry_finishes_cleanly() {
 }
 
 #[tokio::test]
-async fn merging_two_linked_persons_succeeds_and_reports_dropped_docusign_contact() {
+async fn merging_two_linked_persons_removes_the_dropped_docusign_contact() {
     let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (firm, entity, jurisdiction) = seed_firm(&pg, "merge").await;
@@ -449,23 +449,129 @@ async fn merging_two_linked_persons_succeeds_and_reports_dropped_docusign_contac
         .clone()
         .unwrap();
 
-    // Merge must succeed without colliding on docusign_contact's primary key.
     super::people::merge_rows(&pg, keep, drop_person)
         .await
         .unwrap();
 
-    // Next sync updates the kept Person's contact with the merged alias and reports
-    // the dropped Person's now-unlinked DocuSign contact as needs_review.
+    // The next sync adds the merged alias and removes the dropped Person's contact.
     let after = docusign_contacts::sync_firm_contacts(&pg, firm, "acct-merge", &book, false)
         .await
         .unwrap();
-    assert_eq!(after.updated, 1);
-    assert_eq!(after.needs_review, 1);
-    let review = after
-        .changes
-        .iter()
-        .find(|change| change.action == DocuSignContactAction::NeedsReview)
+    assert_eq!((after.updated, after.removed), (1, 1));
+    let remaining = book.snapshot();
+    assert_eq!(remaining.len(), 1);
+    assert_ne!(remaining[0].contact_id, dropped_contact_id);
+}
+
+#[tokio::test]
+async fn deleting_a_synced_client_removes_their_contact_on_the_next_sync() {
+    let (options, database) = fresh_schema().await;
+    let pg = connect(&options, &database).await;
+    let (firm, entity, jurisdiction) = seed_firm(&pg, "deleted").await;
+    let project = open_project(&pg, firm, entity, jurisdiction, "deleted", "deleted-open").await;
+    let client = seed_person_with_alias(
+        &pg,
+        "Synthetic Signer",
+        "primary@example.test",
+        "alt@example.test",
+    )
+    .await;
+    participation::add_on(&pg, project, client).await.unwrap();
+    let book = FakeDocuSignAddressBook::default();
+    docusign_contacts::sync_firm_contacts(&pg, firm, "acct-deleted", &book, false)
+        .await
         .unwrap();
-    assert_eq!(review.person_id, keep);
-    assert_eq!(review.candidate_contact_ids, vec![dropped_contact_id]);
+    assert_eq!(book.snapshot().len(), 1);
+
+    for statement in [
+        "DELETE FROM person_project_role WHERE person_id = $1",
+        "DELETE FROM person_mailbox WHERE person_id = $1",
+        "DELETE FROM person WHERE id = $1",
+    ] {
+        sqlx::query(statement)
+            .bind(client)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+    }
+    let after = docusign_contacts::sync_firm_contacts(&pg, firm, "acct-deleted", &book, false)
+        .await
+        .unwrap();
+    assert_eq!(after.removed, 1);
+    assert!(book.snapshot().is_empty());
+}
+
+/// Lists slowly enough to outlast the session's idle-in-transaction limit,
+/// then reports whether another session could take the sync lock.
+struct SlowAddressBook {
+    pg: PostgresDb,
+    lock_key: String,
+    lock_was_free: std::sync::Mutex<Option<bool>>,
+}
+
+#[async_trait::async_trait]
+impl docusign_contacts::DocuSignAddressBook for SlowAddressBook {
+    async fn list_contacts(
+        &self,
+    ) -> Result<Vec<DocuSignContact>, docusign_contacts::DocuSignContactsError> {
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        let free: bool = sqlx::query_scalar(
+            "SELECT pg_try_advisory_xact_lock(hashtext('docusign_contacts'), hashtext($1))",
+        )
+        .bind(&self.lock_key)
+        .fetch_one(self.pg.pool())
+        .await
+        .unwrap();
+        *self.lock_was_free.lock().unwrap() = Some(free);
+        Ok(Vec::new())
+    }
+
+    async fn create_contact(
+        &self,
+        _: &str,
+        _: &[String],
+    ) -> Result<DocuSignContact, docusign_contacts::DocuSignContactsError> {
+        unreachable!("no Person participates in this Firm")
+    }
+
+    async fn update_contact(
+        &self,
+        _: &str,
+        _: &str,
+        _: &[String],
+    ) -> Result<DocuSignContact, docusign_contacts::DocuSignContactsError> {
+        unreachable!("no Person participates in this Firm")
+    }
+
+    async fn delete_contact(
+        &self,
+        _: &str,
+    ) -> Result<(), docusign_contacts::DocuSignContactsError> {
+        unreachable!("no Person participates in this Firm")
+    }
+}
+
+#[tokio::test]
+async fn a_slow_sync_keeps_its_lock_past_the_idle_transaction_limit() {
+    let (options, database) = fresh_schema().await;
+    let pg = PostgresDb::from_pool(
+        sqlx::postgres::PgPoolOptions::new()
+            .connect_with(
+                options
+                    .database(&database)
+                    .options([("idle_in_transaction_session_timeout", "200")]),
+            )
+            .await
+            .unwrap(),
+    );
+    let firm = Uuid::new_v4();
+    let book = SlowAddressBook {
+        pg: pg.clone(),
+        lock_key: format!("{firm}:acct-slow"),
+        lock_was_free: std::sync::Mutex::new(None),
+    };
+    docusign_contacts::sync_firm_contacts(&pg, firm, "acct-slow", &book, false)
+        .await
+        .unwrap();
+    assert_eq!(*book.lock_was_free.lock().unwrap(), Some(false));
 }

@@ -10,10 +10,11 @@ way into that Firm's DocuSign address book with their primary email marked first
 `person_mailbox` aliases listed after it. Matter metadata, documents, and CRM notes never leave Navigator.
 
 Reconciliation tracks the DocuSign `contact_id` per Firm and DocuSign account. Edits in Navigator update the linked
-entry, and closing a Person's last open Project in the Firm removes it. Nothing edited in DocuSign writes back; the next
-sync restores Navigator's record. An existing unbound DocuSign contact or ambiguous email match is reported for review
-instead of silently merged or duplicated. `navigator firm docusign-contacts sync --firm <firm-id> --dry-run` previews
-every planned change without writing.
+entry. The next sync removes the entry after a Person's last open Project in the Firm closes, or after the Person is
+deleted or merged into another. Nothing edited in DocuSign writes back; the next sync restores Navigator's record. An
+existing unbound DocuSign contact or ambiguous email match is reported for review instead of silently merged or
+duplicated. `navigator firm docusign-contacts sync --firm <firm-id> --dry-run` previews every planned change without
+writing.
 
 Code: `store::docusign_contacts::sync_firm_contacts`, `store::docusign_contacts::desired_contacts`.
 

@@ -250,6 +250,11 @@ pub async fn sync_firm_contacts(
         .execute(&mut *lock_tx)
         .await
         .map_err(db_err)?;
+    // The lock connection sits idle between provider calls, each bounded by its own timeout.
+    sqlx::query("SET LOCAL idle_in_transaction_session_timeout = 0")
+        .execute(&mut *lock_tx)
+        .await
+        .map_err(db_err)?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext('docusign_contacts'), hashtext($1))")
         .bind(format!("{firm_id}:{account_id}"))
         .execute(&mut *lock_tx)
