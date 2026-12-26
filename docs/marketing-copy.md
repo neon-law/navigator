@@ -106,13 +106,14 @@ Signals (`signals/`):
 | --- | --- |
 | `neon/locales/en/signals/home.yaml` | `/` services, price and beta signup |
 
-Signals is the consumer Brand for credit and privacy monitoring. The page states one monthly price for credit, privacy,
-and death monitoring, plain explanations, and trusted contacts. A Legal help section offers misdemeanor and infraction
-defense, and name changes at cost, under a separate written agreement. The subscription includes no lawyer review,
-dispute letters, or credit repair. The beta form collects an email address only; it takes no payment and starts no
-monitoring. The painting beside the offer carries the mark and no caption. The server paints it for the hour and the
-National Weather Service report in San Francisco. Two links under it step the weather and the time of day, and it holds
-still for reduced motion.
+Signals is the consumer Brand for credit and privacy monitoring. Every page that names it says it is in beta and claims
+no monitoring today. The page states one monthly price for credit, privacy, and death monitoring, plain explanations,
+and trusted contacts. A Legal help section offers misdemeanor and infraction defense, and name changes for the court and
+publication fees alone, under a separate written agreement. The subscription includes no lawyer review, dispute letters,
+or credit repair. The beta form collects an email address only; it takes no payment and starts no monitoring. The
+painting beside the offer carries the mark and no caption. The server paints it for the hour and the National Weather
+Service report in San Francisco. Two links under it step the weather and the time of day, and it holds still for reduced
+motion.
 
 Daybridge's homepage offers a contact form dialog and consultation booking for agreed or contested divorce. The contact
 page offers booking, phone, and email. The homepage links to Vesta Estate Planning for a review after divorce under a
@@ -151,9 +152,9 @@ Vesta's `home.yaml` leads with support in life and death and welcomes the person
 sells two products. The trust and estate plan for one person costs $950 and includes a living trust, will, financial
 power of attorney, health-care directive, health-care power of attorney, a planning meeting, attorney preparation and
 review, one round of revisions before signing, and signing guidance. Transferring property into the trust and government
-recording fees are not included. The Signals.law subscription is planned at $50 per month for credit and privacy alerts,
-plain explanations, and trusted contacts. Its card says enrollment is not open and links to Vesta's contact page. The
-page offers no add-ons. Income-based reductions apply to the estate plan fee.
+recording fees are not included. The Signals.law subscription is in beta at $50 per month for credit and privacy alerts,
+plain explanations, and trusted contacts. Its card says enrollment is not open, says monitoring has not started, and
+links to Vesta's contact page. The page offers no add-ons. Income-based reductions apply to the estate plan fee.
 
 The home page puts an optional astrology reading during the get-to-know-you session, followed by written engagement, the
 planning meeting, document preparation, and a return meeting for signing with required witnesses and notarization.

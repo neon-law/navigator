@@ -415,6 +415,17 @@ mod tests {
     }
 
     #[test]
+    fn a_second_promotion_is_refused_while_the_first_holds_the_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        reference(root, "candidate");
+        let held = Promotion::begin(root, "candidate".into(), "absent".into()).unwrap();
+        let second = Promotion::begin(root, "candidate".into(), "absent".into());
+        assert!(matches!(second, Err(error) if error.to_string().contains("busy")));
+        drop(held);
+    }
+
+    #[test]
     fn completed_promotion_releases_lock_even_with_an_inherited_descriptor() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();

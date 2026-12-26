@@ -22,7 +22,7 @@ sections retain their October 21, 2026 review and need a current delivery check.
 - V. Death and digital control
 - VI. State removal rights
 - VII. Data hygiene
-- VIII. Signals: what we plan to cover
+- VIII. Signals, now in beta
 
 ## I. The original talk
 
@@ -772,7 +772,7 @@ removed information returns. Update the private inventory when you add an accoun
 One exposed address. One unused account. One successor instruction. Reduce what gets published, request what can be
 removed, and prepare the next person to act. Autonomy is the through-line.
 
-## VIII. Signals: what we plan to cover
+## VIII. Signals, now in beta
 
 ### Delete Your Data is now part of Signals
 
@@ -780,8 +780,9 @@ removed, and prepare the next person to act. Autonomy is the through-line.
 
 ---
 
-Signals is credit and privacy monitoring from Guieb & Shook P.C., now in beta. We plan to offer alerts about changes to
+Signals is credit and privacy monitoring from Guieb & Shook P.C., now in beta. The beta is for alerts about changes to
 your credit file and about your personal information in known data breaches, with a plain explanation of each alert.
+Monitoring has not started.
 
 No service can detect every change or prevent identity theft. Signals does not repair credit or dispute items on a
 report. Monitoring and explanations are not legal advice.
@@ -792,8 +793,8 @@ report. Monitoring and explanations are not legal advice.
 
 ---
 
-We plan to let you name someone you trust to be notified too. You decide what they see, and you can remove them at any
-time.
+The beta also covers trusted contacts: someone you trust, notified too. You decide what they see, and you can remove
+them at any time.
 
 ### Save the removal request
 
@@ -807,14 +808,14 @@ date, and any acknowledgement or response. Keep supporting documents in private 
 This record shows what you requested and what the recipient said it did. Follow-up starts from that record, including
 when the same information appears again.
 
-### Planned price: $50 a month
+### In beta: $50 a month once enrollment opens
 
 ![A legal service counter separates a coin jar from filing papers](img/delete-your-data/art-32.png)
 
 ---
 
-Signals is planned at $50 a month. Joining the beta list takes no payment and does not start monitoring. Enrollment is
-not open yet.
+Signals is in beta and will cost $50 a month. Joining the beta list takes no payment and does not start monitoring.
+Enrollment is not open yet.
 
 ### Thanks for attending! BSidesPDX CTF key #1
 

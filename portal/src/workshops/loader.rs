@@ -1178,7 +1178,7 @@ mod tests {
                 "V. Death and digital control",
                 "VI. State removal rights",
                 "VII. Data hygiene",
-                "VIII. Signals: what we plan to cover",
+                "VIII. Signals, now in beta",
             ]
         );
         for section in &talk.sections {
